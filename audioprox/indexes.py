@@ -129,10 +129,84 @@ class Cascade(MetricIndex):
         return results
 
 
+class Routed(MetricIndex):
+    """Select tracks with compact descriptors and rescan all their full windows."""
+
+    def __init__(self, vectors, owners, metric, *, method, candidates=64, bands=24, engine="cpp",
+                 kernel="auto", threads=1):
+        self.budget = index(candidates)
+        if self.budget < 1:
+            raise ValueError("Candidate count must be positive")
+        super().__init__(vectors, owners, metric, method="linear", engine=engine,
+                         kernel=kernel, threads=threads)
+        if not hasattr(self.engine, "make_router"):
+            raise ValueError("Rebuild the native extensions for ANN support")
+        self.bands = bands
+        self.width = vectors.shape[1] // self.bands
+        self.segmented = method == "segments"
+        if self.segmented:
+            # Rotate the band group across time, sampling 24 byte-sized segments.
+            times = np.linspace(0, self.width-1, 24, dtype=int)
+            self.columns = times*3 + np.arange(24) % 3
+            labels = owners
+            if self.binary:
+                codes = self._segments(vectors)
+            else:
+                frames = vectors.frames
+                self.threshold = np.median(frames[::max(1, len(frames)//4096)], axis=0)
+                bits = np.packbits(frames > self.threshold, axis=1).ravel()
+                codes = np.empty((len(owners), 24), dtype=np.uint8)
+                for a in range(0, len(owners), 8192):
+                    starts = vectors.starts[a:a+8192]
+                    codes[a:a+len(starts)] = bits[3*starts[:, None]+self.columns]
+        else:
+            # Evenly spaced anchors including both ends of every track.
+            lengths = np.bincount(owners)
+            counts = 1 + (lengths + self.width - 2) // self.width
+            labels = np.repeat(np.arange(len(lengths)), counts)
+            positions = np.arange(len(labels)) - (np.cumsum(counts)-counts)[labels]
+            offsets = positions*(lengths[labels]-1) // np.maximum(1, counts[labels]-1)
+            rows = (np.cumsum(lengths)-lengths)[labels] + offsets
+            codes = np.empty((len(rows), 24), dtype=np.uint8)
+            for a in range(0, len(rows), 4096):
+                codes[a:a+4096] = self._pool(vectors[rows[a:a+4096]])
+        self.router = self.engine.make_router(codes, labels, method)
+
+    def _segments(self, rows):
+        if self.bands == 1:
+            bits = np.packbits(rows[:, np.arange(192) % rows.shape[1]], axis=1)
+            return np.ascontiguousarray(bits)
+        if not self.binary:
+            rows = (rows.reshape(-1, 24) > self.threshold).reshape(len(rows), -1)
+        bits = np.packbits(rows, axis=1)
+        return np.ascontiguousarray(bits[:, self.columns])
+
+    def _pool(self, rows):
+        frames = rows.reshape(len(rows), self.width, self.bands)
+        if self.binary and self.width > 1:
+            frames = frames[:, 1:] != frames[:, :-1]
+        values = frames.mean(axis=1)
+        if self.bands == 1:
+            values = np.repeat(values, 24, axis=1)
+        return np.ascontiguousarray(np.rint(np.clip(values, 0, 1)*255), dtype=np.uint8)
+
+    def search_batch(self, queries, k):
+        codes = self._segments(queries) if self.segmented else self._pool(queries)
+        rows = packed(queries) if self.binary else queries
+        results = self.engine.routed_batch(rows, codes, self.router, k, max(k, self.budget))
+        self.evaluations = sum(count for _, count in results)
+        return [hits for hits, _ in results]
+
+    def search(self, q, k):
+        return self.search_batch(q[None, :], k)[0]
+
+
+ROUTED = ("hnsw-native", "ivfpq", "segments")
 EXACT = ("linear", "kd", "vp", "bk", "mvp", "lc", "laesa")
-APPROX = ("perm", "lsh", "hnsw", "cascade")
-NATIVE = (*EXACT, "perm", "cascade")
+APPROX = ("perm", "lsh", "hnsw", "cascade", *ROUTED)
+NATIVE = (*EXACT, "perm", "cascade", *ROUTED)
 INDEXES = {name: partial(MetricIndex, method=name) for name in (*EXACT, "perm")}
+INDEXES.update({name: partial(Routed, method=name) for name in ROUTED})
 INDEXES.update(lsh=LSH, hnsw=HNSW, cascade=Cascade)
 
 

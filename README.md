@@ -6,9 +6,9 @@ afecta a los aciertos, la precisión temporal y el tiempo de búsqueda.
 
 | Huella | Representación | Comparación | Índices |
 | --- | --- | --- | --- |
-| `ses` | Entropía espectral, 24 bits por paso | Hamming normalizada | 7 exactos y 4 aproximados |
-| `sfs` | Planitud espectral, 24 valores por trama | Euclídea | 7 exactos y 4 aproximados |
-| `tes` | Entropía temporal, un bit por segundo después de la primera trama | Hamming normalizada | 7 exactos y 4 aproximados |
+| `ses` | Entropía espectral, 24 bits por paso | Hamming normalizada | 7 exactos y 7 aproximados |
+| `sfs` | Planitud espectral, 24 valores por trama | Euclídea | 7 exactos y 7 aproximados |
+| `tes` | Entropía temporal, un bit por segundo después de la primera trama | Hamming normalizada | 7 exactos y 7 aproximados |
 | `peaks` | Pares de picos del espectrograma | Votos por desfase | `inverted` |
 
 Las tres primeras siguen el manuscrito de Antonio Camarena-Ibarrola y Edgar Chávez,
@@ -77,7 +77,7 @@ python -m unittest discover -s tests -v
   `catalog.index(len(query), "linear", engine="rust")`. Se comparten extracción,
   formato y preparación de los códigos reducidos.
 - Ambos motores implementan `linear`, `kd`, `vp`, `bk`, `mvp`, `lc`, `laesa`,
-  `perm` y `cascade` para SES, SFS y TES. Los índices externos `lsh`, `hnsw`
+  `perm`, `cascade`, `hnsw-native`, `ivfpq` y `segments` para SES, SFS y TES. Los índices externos `lsh`, `hnsw`
   e `inverted` conservan sus implementaciones en Python o FAISS.
 - `engines` reutiliza el catálogo y las consultas guardadas por `compare` en
   Linux o macOS. Valida los cinco resultados por consulta y escribe
@@ -121,10 +121,38 @@ En `engines`, `--batch-size` mayor que uno mide el tiempo por lote y las
 consultas por segundo. La opción independiente `--parallel` ejecuta los
 procesos de C++ y Rust simultáneamente.
 
+## Búsqueda aproximada en 100 000 y un millón de entradas
+
+El [estudio con un millón de entradas](docs/ann.md) compara HNSW, IVF-PQ y
+listas invertidas de segmentos binarios con el recorrido exhaustivo SIMD.
+Los tres índices de la versión 0.7 seleccionan pistas en C++ o Rust y
+verifican cada inicio posible en las candidatas con la métrica original.
+Las ventanas de audio real y los distractores sintéticos se distinguen
+en el protocolo.
+
+```bash
+python -m pip install -e .
+python -m pip install ./rust
+audioprox search data/ses.npz data/demo/query.wav --engine cpp --index segments --candidates 5
+audioprox search data/ses.npz data/demo/query.wav --engine rust --index hnsw-native --candidates 5
+audioprox engines data/ensayo --output data/ann-demo --indexes hnsw-native ivfpq segments --budgets 5 6 --threads 4 --batch-size 3
+```
+
+Con los seis barridos de la demostración, `segments` reconoce `sweep-3.wav`
+con cinco candidatas. HNSW nativo e IVF-PQ descartan la pista correcta y
+devuelven `sweep-4.wav` con ese límite. Al repetir la consulta con
+`--candidates 6`, los tres recuperan el resultado del exhaustivo.
+
+El parámetro `--candidates` fija cuántas pistas verificar en `search` (64 por
+defecto, con un mínimo de k si hay suficientes pistas). Con `compare` o
+`engines`, `--budgets` repite la prueba para cada presupuesto solicitado en
+la cascada y los tres índices nuevos. La clave `hnsw` conserva el índice
+externo de FAISS. Para elegir una implementación propia usa `hnsw-native`.
+
 ## Escalabilidad con 10 000 y 100 000 entradas
 
 El [estudio de escalabilidad](docs/escalabilidad.md) compara los nueve índices
-nativos de C++ y Rust. Usa 999 pistas reales y completa los catálogos con
+nativos de la versión 0.6 de C++ y Rust. Usa 999 pistas reales y completa los catálogos con
 huellas sintéticas. Un segundo ensayo indexa ventanas reales de las mismas
 grabaciones en un único índice. Se publican tiempos de construcción, consultas
 por segundo, pico de memoria y coincidencia con el recorrido exhaustivo SIMD.
@@ -166,7 +194,7 @@ audioprox geometry data/demo/tracks --limit 6 --long-tes 12 --output data/geomet
   distintas, con coste cuadrático en el número de pistas. Además contrasta TES
   con los primeros 29 s de cada pista. Ajusta `--long-tes` si el audio es más corto.
 
-## Comparar los once índices con un comando
+## Comparar los catorce índices con un comando
 
 [Resultados en 999 pistas](docs/resultados.md) · [Implementación de los índices](#índices-y-límites)
 
@@ -197,8 +225,8 @@ Para cada índice exacto se verifica también la igualdad de orden, inicio y dis
 El p50 y el p95 miden el tiempo por búsqueda, excluyendo lectura, extracción y
 construcción. El pico de memoria es el máximo residente del proceso hasta terminar
 la construcción, incluidos entorno, datos y temporales. La columna de distancias
-cuenta evaluaciones de la métrica por consulta. En `cascade` solo cuenta las
-comparaciones completas de la segunda etapa. La selección evalúa todas las
+cuenta evaluaciones de la métrica por consulta. En `cascade` y en los tres métodos nativos nuevos solo cuenta las
+comparaciones completas de la segunda etapa. La selección de la cascada recorre todas las
 ventanas con la representación reducida. Las operaciones auxiliares como
 las proyecciones y la comparación de permutaciones solo se reflejan en el tiempo.
 
@@ -263,9 +291,12 @@ ventana por pista y se desempata por ruta y después por inicio.
 | `lsh` | Locality-sensitive hashing | 24 tablas de 10 bits muestreados en Hamming o 8 proyecciones gaussianas de ancho 6 en L2. |
 | `hnsw` | HNSW de FAISS | M de 16, efConstruction de 100 y efSearch de 128. Empieza con hasta 128 ventanas y amplía la consulta si aparecen menos de k pistas. |
 | `cascade` | Dos etapas | Selección por pistas con códigos reducidos y verificación exhaustiva en cada candidata. |
+| `hnsw-native` | HNSW | Cuatro grafos jerárquicos sobre descriptores temporales de 24 bytes. |
+| `ivfpq` | IVF-PQ | Hasta 32 celdas y seis cuantizadores de residuos. Se consultan al menos cuatro celdas cuando existen. |
+| `segments` | Segmentos binarios | 24 listas de coincidencias por posición y byte de la ventana. Cada pista conserva la mejor votación. |
 
-Los cuatro últimos son aproximados. Recalculan distancias sobre candidatos y amplían
-la búsqueda si faltan pistas distintas. HNSW usa bits empaquetados para Hamming o planitud
+Los siete últimos son aproximados. Recalculan distancias sobre candidatos y amplían
+la búsqueda si faltan pistas distintas. HNSW de FAISS usa bits empaquetados para Hamming o planitud
 cuantizada en 8 bits por componente para el grafo SFS y vuelve a evaluar las candidatas con la métrica original. Las evaluaciones
 de HNSW incluyen el contador de FAISS, cuando está disponible, y el reordenamiento.
 

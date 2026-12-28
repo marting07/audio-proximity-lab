@@ -7,7 +7,7 @@ from statistics import median
 import numpy as np
 
 from audioprox.engines import replay, verify
-from audioprox.indexes import NATIVE
+from audioprox.indexes import NATIVE, ROUTED
 
 # Alternate which engine runs first. Repeat the combined configuration.
 MODES = {
@@ -49,7 +49,7 @@ def audit(paths):
                 or any(trial[k] != first[k] for k in keys)):
             raise ValueError(f"Incompatible measurement: {mode}")
         results[mode] = {r["cpp"]["index"]: r for r in trial["methods"]}
-        expected = set(NATIVE) - {"cascade"} if mode == "batch" else set(SINGLE)
+        expected = set(NATIVE) - {"cascade", *ROUTED} if mode == "batch" else set(SINGLE)
         if set(results[mode]) != expected:
             raise ValueError(f"Incomplete index selection: {mode}")
         for method, pair in results[mode].items():

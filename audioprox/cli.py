@@ -34,7 +34,7 @@ def main():
     search.add_argument("catalog", type=Path)
     search.add_argument("query", type=Path)
     search.add_argument("--index", choices=[*INDEXES, "inverted"])
-    search.add_argument("--candidates", type=positive, help="Track budget for cascade (default 64)")
+    search.add_argument("--candidates", type=positive, help="Track budget for cascade or native ANN (default 64)")
     search.add_argument("-k", type=positive, default=5)
 
     bench = commands.add_parser("benchmark", help="Compare indexes on seeded random crops")
@@ -56,7 +56,7 @@ def main():
     trial.add_argument("--snr", type=float, default=15)
     trial.add_argument("--fingerprint", choices=FINGERPRINTS, default="ses")
     trial.add_argument("--indexes", choices=INDEXES, nargs="+", default=None)
-    trial.add_argument("--budgets", type=positive, nargs="+", help="Track budgets for cascade")
+    trial.add_argument("--budgets", type=positive, nargs="+", help="Track budgets for cascade and native ANN")
 
     for subcommand in (search, bench, trial):
         subcommand.add_argument("--engine", choices=("cpp", "rust"), default="cpp")

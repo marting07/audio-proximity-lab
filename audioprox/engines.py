@@ -10,7 +10,7 @@ from time import perf_counter_ns
 import numpy as np
 
 from .catalog import Catalog
-from .compare import trial_keys
+from .compare import split_key, trial_keys
 from .features import RATE
 from .indexes import EXACT, NATIVE, native_module
 
@@ -39,12 +39,12 @@ def worker(folder, engine, key, count, kernel="auto", threads=1, batch_size=1):
         if not 1 <= count <= len(ids):
             raise ValueError("Invalid query count")
         ids = np.random.default_rng(meta["seed"]).permutation(ids)[:count]
-    method, _, budget = key.partition("-")
+    method, budget = split_key(key)
     native_module(engine)
     process = psutil.Process()
     before = process.memory_info().rss / MIB
     start = perf_counter_ns()
-    index = db.index(width, method, candidates=int(budget) if budget else None, engine=engine,
+    index = db.index(width, method, candidates=budget, engine=engine,
                      kernel=kernel, threads=threads)
     build = (perf_counter_ns() - start) / 1e9
     ready = process.memory_info().rss / MIB

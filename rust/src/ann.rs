@@ -1,0 +1,373 @@
+//! Candidate indexes over 24-byte descriptors. The caller reranks whole tracks.
+use crate::execution::Execution;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+pub type Code = [u8; 24];
+type Score = (i32, usize);
+
+fn squared<const N: usize, T: Copy + Into<i32>>(a: &[T; N], b: &[T; N]) -> i32 {
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| {
+            let d = x.into() - y.into();
+            d * d
+        })
+        .sum()
+}
+
+struct Hnsw {
+    base: usize,
+    points: Vec<Code>,
+    graph: Vec<Vec<Vec<usize>>>,
+    entry: usize,
+}
+
+impl Hnsw {
+    fn descend(&self, q: &Code, start: usize, l: usize) -> usize {
+        let mut best = (squared(q, &self.points[start]), start);
+        loop {
+            let node = best.1;
+            for &j in &self.graph[node][l] {
+                best = best.min((squared(q, &self.points[j]), j));
+            }
+            if best.1 == node {
+                return node;
+            }
+        }
+    }
+
+    fn beam(&self, q: &Code, start: usize, l: usize, ef: usize) -> Vec<Score> {
+        let mut seen = vec![false; self.graph.len()];
+        let mut todo = BinaryHeap::new();
+        let mut best = BinaryHeap::new();
+        let mut add =
+            |id: usize, todo: &mut BinaryHeap<Reverse<Score>>, best: &mut BinaryHeap<Score>| {
+                if seen[id] {
+                    return;
+                }
+                seen[id] = true;
+                let s = (squared(q, &self.points[id]), id);
+                if best.len() < ef || s < *best.peek().unwrap() {
+                    best.push(s);
+                    todo.push(Reverse(s));
+                    if best.len() > ef {
+                        best.pop();
+                    }
+                }
+            };
+        add(start, &mut todo, &mut best);
+        while let Some(Reverse(s)) = todo.pop() {
+            if s > *best.peek().unwrap() {
+                break;
+            }
+            let i = s.1;
+            for &j in &self.graph[i][l] {
+                add(j, &mut todo, &mut best);
+            }
+            // A chain at level zero preserves connectivity after pruning.
+            if l == 0 && i > 0 {
+                add(i - 1, &mut todo, &mut best);
+            }
+            if l == 0 && i + 1 < self.graph.len() {
+                add(i + 1, &mut todo, &mut best);
+            }
+        }
+        best.into_sorted_vec()
+    }
+
+    fn build(data: &[Code], base: usize) -> Self {
+        let mut g = Self {
+            base,
+            points: data.to_vec(),
+            graph: Vec::with_capacity(data.len()),
+            entry: 0,
+        };
+        for (i, q) in data.iter().enumerate() {
+            let z = ((base + i + 1) as u32).wrapping_mul(0x9e3779b9);
+            let h = (((z ^ (z >> 16)).trailing_zeros() / 3) as usize).min(8);
+            let mut links = vec![vec![]; h + 1];
+            let levels = g.graph.first().map_or(0, |_| g.graph[g.entry].len());
+            let mut p = g.entry;
+            for l in (h + 1..levels).rev() {
+                p = g.descend(q, p, l);
+            }
+            for l in (0..levels.min(h + 1)).rev() {
+                let near = g.beam(q, p, l, 24);
+                p = near[0].1;
+                for &(_, v) in near.iter().take(8) {
+                    links[l].push(v);
+                    let back = &mut g.graph[v][l];
+                    back.push(i);
+                    if back.len() > if l == 0 { 16 } else { 8 } {
+                        let pos = back
+                            .iter()
+                            .enumerate()
+                            .max_by_key(|&(_, &id)| (squared(&data[v], &data[id]), id))
+                            .unwrap()
+                            .0;
+                        back.swap_remove(pos);
+                    }
+                }
+            }
+            if h >= levels {
+                g.entry = i;
+            }
+            g.graph.push(links);
+        }
+        g
+    }
+
+    fn search(&self, q: &Code, ef: usize) -> Vec<Score> {
+        let mut p = self.entry;
+        for l in (1..self.graph[p].len()).rev() {
+            p = self.descend(q, p, l);
+        }
+        self.beam(q, p, 0, ef)
+    }
+}
+
+fn nearest<const D: usize>(x: &[i32; D], book: &[[i32; D]]) -> usize {
+    book.iter()
+        .enumerate()
+        .min_by_key(|(_, c)| squared(x, c))
+        .unwrap()
+        .0
+}
+
+// Integer centroids keep assignment, ties and residuals reproducible across engines.
+fn train<const D: usize>(data: &[[i32; D]], k: usize) -> Vec<[i32; D]> {
+    let k = k.min(data.len());
+    let mut book: Vec<_> = (0..k).map(|j| data[j * data.len() / k]).collect();
+    for _ in 0..5 {
+        let mut sums = vec![[0; D]; k];
+        let mut counts = vec![0; k];
+        for x in data {
+            let i = nearest(x, &book);
+            counts[i] += 1;
+            for (s, v) in sums[i].iter_mut().zip(x) {
+                *s += v;
+            }
+        }
+        for j in 0..k {
+            if counts[j] > 0 {
+                book[j] = sums[j].map(|s| s / counts[j]);
+            }
+        }
+    }
+    book
+}
+
+fn residual(x: &[i32; 24], center: &[i32; 24], j: usize) -> [i32; 4] {
+    std::array::from_fn(|d| x[j * 4 + d] - center[j * 4 + d])
+}
+
+struct IvfPq {
+    coarse: Vec<[i32; 24]>,
+    books: [Vec<[i32; 4]>; 6],
+    lists: Vec<Vec<(u32, [u8; 6])>>,
+}
+
+impl IvfPq {
+    fn build(data: &[Code]) -> Self {
+        let n = data.len().min(1024);
+        let sample: Vec<_> = (0..n)
+            .map(|i| data[i * data.len() / n].map(i32::from))
+            .collect();
+        let coarse = train(&sample, 32);
+        let cells: Vec<_> = sample.iter().map(|x| nearest(x, &coarse)).collect();
+        let books = std::array::from_fn(|j| {
+            let rows: Vec<_> = sample
+                .iter()
+                .zip(&cells)
+                .map(|(x, &c)| residual(x, &coarse[c], j))
+                .collect();
+            train(&rows, 16)
+        });
+        let mut lists = vec![vec![]; coarse.len()];
+        for (id, code) in data.iter().enumerate() {
+            let x = code.map(i32::from);
+            let c = nearest(&x, &coarse);
+            let codes =
+                std::array::from_fn(|j| nearest(&residual(&x, &coarse[c], j), &books[j]) as u8);
+            lists[c].push((id as u32, codes));
+        }
+        Self {
+            coarse,
+            books,
+            lists,
+        }
+    }
+
+    fn search(&self, q: &Code, owners: &[usize], costs: &mut [i32], budget: usize) {
+        let x = q.map(i32::from);
+        let mut probes: Vec<_> = self
+            .coarse
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (squared(&x, c), i))
+            .collect();
+        probes.sort_unstable();
+        let mut found = 0;
+        for (visited, (_, c)) in probes.into_iter().enumerate() {
+            let mut lut = [[0; 16]; 6];
+            for (j, book) in self.books.iter().enumerate() {
+                let r = residual(&x, &self.coarse[c], j);
+                for (z, center) in book.iter().enumerate() {
+                    lut[j][z] = squared(&r, center);
+                }
+            }
+            for &(id, code) in &self.lists[c] {
+                let d = code
+                    .iter()
+                    .enumerate()
+                    .map(|(j, &z)| lut[j][z as usize])
+                    .sum();
+                let score = &mut costs[owners[id as usize]];
+                found += usize::from(*score == i32::MAX);
+                *score = (*score).min(d);
+            }
+            if visited >= 3 && found >= budget {
+                break;
+            }
+        }
+    }
+}
+
+enum Structure {
+    Graphs(Vec<Hnsw>),
+    Pq(IvfPq),
+    Postings(Vec<Vec<Vec<u32>>>),
+}
+
+#[pyo3::pyclass(module = "audioprox_rust", frozen)]
+pub struct Router {
+    owners: Vec<usize>,
+    pub tracks: usize,
+    index: Structure,
+}
+
+impl Router {
+    pub fn build(
+        data: &[Code],
+        ids: &[i64],
+        method: &str,
+        tracks: usize,
+        execution: &Execution,
+    ) -> Result<Self, &'static str> {
+        if data.len() != ids.len()
+            || ids.len() > i32::MAX as usize
+            || ids.first() != Some(&0)
+            || ids.last() != Some(&(tracks as i64 - 1))
+            || ids
+                .windows(2)
+                .any(|p| p[1] < p[0] || p[1] >= tracks as i64 || p[1] - p[0] > 1)
+        {
+            return Err("Invalid descriptor owners");
+        }
+        let owners = ids.iter().map(|&x| x as usize).collect();
+        let n = data.len();
+        let index = match method {
+            "hnsw-native" => {
+                let parts = n.min(4);
+                Structure::Graphs(execution.map(parts, |j| {
+                    let start = j * n / parts;
+                    Hnsw::build(&data[start..(j + 1) * n / parts], start)
+                }))
+            }
+            "ivfpq" => Structure::Pq(IvfPq::build(data)),
+            "segments" => Structure::Postings(execution.map(24, |j| {
+                let mut lists = vec![vec![]; 256];
+                for (i, x) in data.iter().enumerate() {
+                    lists[x[j] as usize].push(i as u32);
+                }
+                lists
+            })),
+            _ => return Err("Unknown router"),
+        };
+        Ok(Self {
+            owners,
+            tracks,
+            index,
+        })
+    }
+
+    pub fn select(&self, q: &Code, budget: usize) -> Vec<usize> {
+        let budget = budget.min(self.tracks);
+        let mut costs = vec![i32::MAX; self.tracks];
+        match &self.index {
+            Structure::Graphs(graphs) => {
+                for g in graphs {
+                    for (d, i) in g.search(q, budget.max(96)) {
+                        let score = &mut costs[self.owners[g.base + i]];
+                        *score = (*score).min(d);
+                    }
+                }
+            }
+            Structure::Postings(lists) => {
+                let mut votes = vec![0u8; self.owners.len()];
+                costs.fill(0);
+                for (j, &v) in q.iter().enumerate() {
+                    for &i in &lists[j][v as usize] {
+                        let i = i as usize;
+                        let score = &mut costs[self.owners[i]];
+                        votes[i] += 1;
+                        *score = (*score).min(-i32::from(votes[i]));
+                    }
+                }
+            }
+            Structure::Pq(pq) => pq.search(q, &self.owners, &mut costs, budget),
+        }
+        let mut ids: Vec<_> = (0..self.tracks).collect();
+        if budget < ids.len() {
+            ids.select_nth_unstable_by_key(budget, |&t| (costs[t], t));
+            ids.truncate(budget);
+        }
+        ids
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn graph_bounds_and_layer_membership() {
+        let data: Vec<Code> = (0..1024)
+            .map(|i| std::array::from_fn(|j| ((i * 43 + j * 17) % 251) as u8))
+            .collect();
+        let g = Hnsw::build(&data, 0);
+        assert!(g.graph[g.entry].len() > 1);
+        for (i, levels) in g.graph.iter().enumerate() {
+            assert!(levels.len() <= g.graph[g.entry].len());
+            for (l, links) in levels.iter().enumerate() {
+                assert!(links.len() <= if l == 0 { 16 } else { 8 });
+                for &id in links {
+                    assert_ne!(i, id);
+                    assert!(g.graph[id].len() > l);
+                }
+            }
+        }
+        let mut brute: Vec<_> = data
+            .iter()
+            .enumerate()
+            .map(|(i, x)| (squared(x, &data[23]), i))
+            .collect();
+        brute.sort_unstable();
+        assert_eq!(g.search(&data[23], data.len()), brute);
+    }
+
+    #[test]
+    fn residual_codebooks_and_empty_cells() {
+        let mut data = vec![[0; 24]; 128];
+        data[127] = [255; 24];
+        let index = IvfPq::build(&data);
+        assert_eq!(index.lists.iter().map(Vec::len).sum::<usize>(), data.len());
+        assert!(index.lists.iter().any(Vec::is_empty));
+        let mut costs = vec![i32::MAX; data.len()];
+        let owners: Vec<_> = (0..data.len()).collect();
+        index.search(&data[127], &owners, &mut costs, data.len());
+        assert_eq!(costs[127], 0);
+        assert!(costs[..127].iter().all(|&c| c == 24 * 255 * 255));
+    }
+}

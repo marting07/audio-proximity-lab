@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .features import FINGERPRINTS, RATE, Fingerprint, read_wav
-from .indexes import INDEXES, NATIVE
+from .indexes import INDEXES, NATIVE, ROUTED
 from .landmarks import HOP, Inverted, pairs
 
 VERSION = 1
@@ -100,8 +100,8 @@ class Catalog:
             raise ValueError(f"Unknown engine: {engine}")
         if engine != "cpp" and (self.kind == "peaks" or (backend or "linear") not in NATIVE):
             raise ValueError("This index is external to both native engines")
-        if candidates is not None and backend != "cascade":
-            raise ValueError("Candidate count applies only to cascade")
+        if candidates is not None and backend not in ("cascade", *ROUTED):
+            raise ValueError("Expected cascade or a native routing index")
         if self.kind == "peaks":
             if backend not in (None, "inverted"):
                 raise ValueError("Peak pairs require the inverted index")
@@ -158,6 +158,8 @@ class WindowSearch:
         options = {} if candidates is None else {"candidates": candidates}
         if backend in NATIVE:
             options.update(engine=engine, kernel=kernel, threads=threads)
+        if backend in ROUTED:
+            options["bands"] = self.feature.dimensions
         self.backend = INDEXES[backend](matrix, self.owners, self.feature.metric, **options)
 
     def _validate(self, sequence, k):

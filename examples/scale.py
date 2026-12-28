@@ -15,7 +15,7 @@ import psutil
 from audioprox.catalog import Catalog
 from audioprox.engines import MIB, verify
 from audioprox.features import HOP, RATE
-from audioprox.indexes import EXACT, INDEXES, NATIVE, native_module
+from audioprox.indexes import EXACT, INDEXES, NATIVE, ROUTED, native_module
 
 ENGINES = ("cpp", "rust")
 
@@ -91,14 +91,16 @@ def snapshot(best, ids):
                 distances=hits[..., 0])
 
 
-def run(trial, out, engine, method, sizes, shard, count, seed, threads, candidates):
+def run(trial, out, engine, method, sizes, shard, count, seed, threads, candidates, *, mixtures=None):
     native_module(engine)
     pop = Population(trial, count, seed)
     if min(sizes) < max(5, len(pop.base)) or sorted(set(sizes)) != sizes:
         raise ValueError("Expected increasing sizes containing the entire trial")
     if shard < 5 or any(size % shard for size in sizes):
         raise ValueError("Each size must be a multiple of the shard size (>=5)")
-    mix = pop.mixtures(sizes[-1])
+    mix = pop.mixtures(sizes[-1]) if mixtures is None else mixtures
+    if mix.shape != (sizes[-1] - len(pop.base), 4):
+        raise ValueError("Incompatible donor table")
     proc = psutil.Process()
     best = [[] for _ in pop.queries]
     build = search = reduction = 0.
@@ -109,7 +111,7 @@ def run(trial, out, engine, method, sizes, shard, count, seed, threads, candidat
         db = pop.block(start, end, mix)
         t = perf_counter()
         index = db.index(pop.width, method, engine=engine, threads=threads,
-                         candidates=candidates if method == "cascade" else None)
+                         candidates=candidates if method in ("cascade", *ROUTED) else None)
         build += perf_counter() - t
         ready = max(ready, proc.memory_info().rss / MIB)
         if start == 0:
@@ -130,7 +132,7 @@ def run(trial, out, engine, method, sizes, shard, count, seed, threads, candidat
             row = dict(kind=pop.kind, engine=engine, index=method, kernel=index.backend.engine.kernel,
                        threads=threads, tracks=end, real=len(pop.base), windows=pop.windows*end,
                        shard=shard, seed=seed, source=pop.source, queries=2*count,
-                       candidates=candidates if method == "cascade" else None,
+                       candidates=candidates if method in ("cascade", *ROUTED) else None,
                        build_s=build, search_s=search, merge_s=reduction, qps=2*count/search,
                        ready_mib=ready, peak_mib=peak, distances=evaluations/(2*count),
                        top1=(data["ranks"][:, :, 0] == pop.ids).sum(axis=1).tolist())
@@ -148,6 +150,14 @@ class ClipFrames:
         self.width = data.shape[1]
         self.frames = data.reshape(-1, data.shape[2])
         self.rows = data.reshape(len(data), -1)
+
+    @property
+    def shape(self):
+        return self.rows.shape
+
+    @property
+    def starts(self):
+        return np.arange(len(self.rows))*self.width
 
     def __getitem__(self, key):
         return self.rows[key]
@@ -185,7 +195,7 @@ def run_clips(trial, out, engine, method, sizes, count, seed, threads, candidate
         for a in range(0, size, 1024):
             b = min(size, a + 1024)
             entries[a:b] = pop.base[track[a:b, None], offset[a:b, None] + np.arange(pop.width)]
-        opts = dict(candidates=candidates) if method == "cascade" else {}
+        opts = dict(candidates=candidates) if method in ("cascade", *ROUTED) else {}
         matrix = entries.reshape(size, -1) if pop.kind == "ses" else ClipFrames(entries)
         metric = "hamming" if pop.kind == "ses" else "euclidean"
         t = perf_counter()
@@ -317,7 +327,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--candidates", type=int, default=16)
-    parser.add_argument("--indexes", choices=NATIVE, nargs="+", default=list(NATIVE))
+    parser.add_argument("--indexes", choices=NATIVE, nargs="+", default=[m for m in NATIVE if m not in ROUTED])
     parser.add_argument("--clips", action="store_true", help="Index real windows globally instead")
     parser.add_argument("--audit", action="store_true", help="Only check and summarize saved runs")
     parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)

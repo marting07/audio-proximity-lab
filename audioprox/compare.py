@@ -11,7 +11,7 @@ import numpy as np
 
 from .catalog import Catalog, METHODS, wav_paths
 from .features import RATE, read_wav
-from .indexes import EXACT, INDEXES, NATIVE, single_options
+from .indexes import EXACT, INDEXES, NATIVE, ROUTED, single_options
 
 
 def prepare(folder, out, kind="ses", limit=999, seconds=5, seed=42, snr=15):
@@ -66,8 +66,7 @@ def measure(out, backend, count=None, engine="cpp", *, kernel="auto", threads=1)
         queries = {key: f[key][ids] for key in ("clean", "noisy", "offsets")}
 
     t0 = perf_counter()
-    method, _, suffix = backend.partition("-")
-    candidates = int(suffix) if suffix else None
+    method, candidates = split_key(backend)
     index = catalog.index(meta["width"], method, candidates=candidates, engine=engine,
                           **single_options(method, kernel, threads))
     build_s = perf_counter() - t0
@@ -188,15 +187,30 @@ def report(out, backends):
     (out / "summary.json").write_text(json.dumps(dict(trial=meta, results=results), indent=2) + "\n")
 
 
+def split_key(key):
+    if key in INDEXES:
+        return key, None
+    method, _, suffix = key.rpartition("-")
+    if method not in ("cascade", *ROUTED) or not suffix.isdecimal() or int(suffix) < 1:
+        raise ValueError("Invalid index or candidate count")
+    return method, int(suffix)
+
+
 def trial_keys(backends, budgets=None):
     if not set(backends) <= INDEXES.keys():
         raise ValueError("Invalid backend")
     keys = list(dict.fromkeys(["linear", *backends]))
     if budgets is not None:
-        if "cascade" not in keys or not budgets or min(budgets) < 1:
-            raise ValueError("Positive budgets require the cascade index")
-        i = keys.index("cascade")
-        keys[i:i+1] = [f"cascade-{b}" for b in dict.fromkeys(budgets)]
+        eligible = set(keys).intersection(("cascade", *ROUTED))
+        if not eligible or not budgets or min(budgets) < 1:
+            raise ValueError("Positive budgets require cascade or a native ANN index")
+        expanded = []
+        for name in keys:
+            if name in eligible:
+                expanded.extend(f"{name}-{b}" for b in dict.fromkeys(budgets))
+            else:
+                expanded.append(name)
+        keys = expanded
     return keys
 
 

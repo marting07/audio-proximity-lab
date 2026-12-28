@@ -5,7 +5,7 @@ setup(ext_modules=[
     Pybind11Extension(
         "audioprox._native",
         ["native/index.cpp"],
-        depends=["native/kernels.hpp", "native/workers.hpp"],
+        depends=["native/ann.hpp", "native/kernels.hpp", "native/workers.hpp"],
         cxx_std=17,
     )
 ])

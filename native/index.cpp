@@ -12,6 +12,9 @@
 #include <vector>
 #include "kernels.hpp"
 #include "workers.hpp"
+#include "ann.hpp"
+#include <cstring>
+#include <memory>
 
 namespace py = pybind11;
 using std::vector;
@@ -487,6 +490,42 @@ public:
         return scan(query.data(), k, &ids, true);
     }
 
+    using Bytes = py::array_t<uint8_t, py::array::c_style>;
+    std::unique_ptr<ann::Router> make_router(Bytes codes, Rows labels, const std::string& key) const {
+        if (codes.ndim() != 2 || codes.shape(1) != 24 || labels.empty() ||
+            codes.shape(0) != py::ssize_t(labels.size()) || labels.size() > INT_MAX ||
+            labels.front() != 0 || labels.back() != tracks-1)
+            throw std::invalid_argument("Invalid routing descriptors");
+        for (size_t j = 1; j < labels.size(); ++j) {
+            if (labels[j] < labels[j-1] || labels[j] > tracks-1 || labels[j]-labels[j-1] > 1)
+                throw std::invalid_argument("Non-contiguous descriptor owners");
+        }
+        vector<ann::Code> data(labels.size());
+        static_assert(sizeof(ann::Code) == 24);
+        std::memcpy(data.data(), codes.data(), codes.size());
+        return std::make_unique<ann::Router>(data.data(), std::move(labels), key, workers);
+    }
+
+    vector<Result> routed_batch(Matrix queries, Bytes codes, const ann::Router& router,
+                                int k, int budget) const {
+        if (queries.ndim() != 2 || queries.shape(1) != dim || k < 1 || budget < k ||
+            router.tracks != tracks || codes.ndim() != 2 || codes.shape(1) != 24 ||
+            codes.shape(0) != queries.shape(0))
+            throw std::invalid_argument("Invalid routed batch");
+        const T* q = queries.data();
+        const uint8_t* bytes = codes.data();
+        vector<Result> results(queries.shape(0));
+        workers.ranges(results.size(), [&](size_t a, size_t b) {
+            for (size_t i = a; i < b; ++i) {
+                ann::Code code;
+                std::memcpy(code.data(),bytes + 24*i,24);
+                Rows selected = router.select(code,budget);
+                results[i] = scan(q + i*dim,k,&selected,false);
+            }
+        });
+        return results;
+    }
+
     static void bind(py::module_& m, const char* name) {
         py::class_<Index>(m, name)
             .def(py::init<Matrix, Rows, std::string, int, Rows, const std::string&, int>(),
@@ -496,6 +535,8 @@ public:
             .def_property_readonly("kernel", [](const Index& ix) { return ix.neon ? "neon" : "portable"; })
             .def_property_readonly("threads", [](const Index& ix) { return ix.workers.size(); })
             .def("search_batch", &Index::search_batch)
+            .def("make_router", &Index::make_router)
+            .def("routed_batch", &Index::routed_batch)
             .def("shortlist", &Index::shortlist)
             .def("verify", &Index::verify)
             .def("search", &Index::search);
@@ -503,6 +544,7 @@ public:
 };
 
 PYBIND11_MODULE(_native, m) {
+    py::class_<ann::Router>(m, "Router");
     Index<uint64_t>::bind(m, "Binary");
     Index<double>::bind(m, "Euclidean");
 }

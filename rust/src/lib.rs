@@ -1,5 +1,6 @@
 //! The index retains NumPy storage, never a pointer or slice into Python memory.
 //! A fresh read guard bounds every access to the duration of the native call.
+mod ann;
 mod execution;
 mod metric;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
@@ -196,6 +197,44 @@ macro_rules! expose {
                 self.0.with_corpus(py, |db| self.0.method.search(db, q, k))
             }
 
+            fn make_router(
+                &self,
+                codes: PyReadonlyArray2<'_,u8>,
+                labels: PyReadonlyArray1<'_,i64>,
+                method: &str,
+            ) -> PyResult<ann::Router> {
+                if codes.shape()[1] != 24 || !codes.is_c_contiguous()
+                    || !labels.is_c_contiguous() || !labels.data().is_aligned() {
+                    return Err(PyValueError::new_err("Invalid routing descriptors"));
+                }
+                ann::Router::build(codes.as_slice()?.as_chunks::<24>().0, labels.as_slice()?,
+                    method,self.0.layout.tracks(),&self.0.layout.exec).map_err(PyValueError::new_err)
+            }
+
+            fn routed_batch(
+                &self,
+                py: Python<'_>,
+                queries: PyReadonlyArray2<'_,$value>,
+                codes: PyReadonlyArray2<'_,u8>,
+                router: &ann::Router,
+                k: usize,
+                budget: usize,
+            ) -> PyResult<Vec<Results>> {
+                let dim=self.0.layout.dim;
+                if !queries.is_c_contiguous() || !queries.data().is_aligned()
+                    || queries.shape()[1] != dim || k==0 || budget<k
+                    || !codes.is_c_contiguous() || codes.shape()!=[queries.shape()[0],24]
+                    || router.tracks!=self.0.layout.tracks() {
+                    return Err(PyValueError::new_err("Invalid routed batch"));
+                }
+                let rows=queries.as_slice()?;
+                let points=codes.as_slice()?.as_chunks::<24>().0;
+                self.0.with_corpus(py, |db| db.exec.map(points.len(),|i|{
+                    let ids=router.select(&points[i],budget);
+                    db.scan(&rows[i*dim..(i+1)*dim],k,Some(&ids))
+                }))
+            }
+
             fn shortlist(
                 &self,
                 codes: PyReadonlyArray2<'_, $code>,
@@ -236,6 +275,7 @@ expose!(Euclidean, f64, u8);
 
 #[pymodule]
 fn audioprox_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<ann::Router>()?;
     module.add_class::<Binary>()?;
     module.add_class::<Euclidean>()?;
     Ok(())
