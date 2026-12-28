@@ -9,6 +9,7 @@ from .benchmark import evaluate
 from .catalog import Catalog, METHODS
 from .compare import compare
 from .features import FINGERPRINTS, read_wav
+from .geometry import profile_trial, save_study
 from .indexes import INDEXES
 
 
@@ -32,6 +33,7 @@ def main():
     search.add_argument("catalog", type=Path)
     search.add_argument("query", type=Path)
     search.add_argument("--index", choices=[*INDEXES, "inverted"])
+    search.add_argument("--candidates", type=positive, help="Track budget for cascade (default 64)")
     search.add_argument("-k", type=positive, default=5)
 
     bench = commands.add_parser("benchmark", help="Compare indexes on seeded random crops")
@@ -53,7 +55,19 @@ def main():
     trial.add_argument("--snr", type=float, default=15)
     trial.add_argument("--fingerprint", choices=FINGERPRINTS, default="ses")
     trial.add_argument("--indexes", choices=INDEXES, nargs="+", default=list(INDEXES))
+    trial.add_argument("--budgets", type=positive, nargs="+", help="Track budgets for cascade")
 
+    geometry = commands.add_parser("geometry", help="Study pairwise distances and PCA")
+    geometry.add_argument("folder", type=Path)
+    geometry.add_argument("--output", type=Path, required=True)
+    geometry.add_argument("--limit", type=positive, default=999)
+    geometry.add_argument("--seconds", type=float, default=5)
+    geometry.add_argument("--seed", type=int, default=42)
+    geometry.add_argument("--long-tes", type=positive, default=29)
+    profile = commands.add_parser("profile", help="Window geometry from a saved comparison")
+    profile.add_argument("folder", type=Path)
+    profile.add_argument("--pairs", type=positive, default=100_000)
+    profile.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     try:
         if args.command == "build":
@@ -63,12 +77,16 @@ def main():
         elif args.command == "search":
             catalog = Catalog.load(args.catalog)
             query = catalog.feature.extract(read_wav(args.query))
-            index = catalog.index(len(query), args.index)
+            index = catalog.index(len(query), args.index, candidates=args.candidates)
             hits = index.search(query, args.k)
             print(json.dumps([asdict(hit) for hit in hits], indent=2, ensure_ascii=False))
+        elif args.command == "profile":
+            print(json.dumps(profile_trial(args.folder, args.pairs, args.seed), indent=2))
+        elif args.command == "geometry":
+            save_study(args.folder, args.output, args.limit, args.seconds, args.seed, args.long_tes)
         elif args.command == "compare":
             compare(args.folder, args.output, args.fingerprint, args.limit, args.seconds,
-                    args.seed, args.snr, args.indexes, args.queries)
+                    args.seed, args.snr, args.indexes, args.queries, args.budgets)
         else:
             for row in evaluate(args.folder, list(dict.fromkeys(args.fingerprints)),
                                 args.limit, args.seconds, args.seed, args.snr, args.aligned):

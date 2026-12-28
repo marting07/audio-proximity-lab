@@ -89,7 +89,9 @@ class Catalog:
         sequences = np.split(values, np.cumsum(lengths)[:-1])
         return cls(kind, dict(zip(names, sequences)))
 
-    def index(self, width, backend=None):
+    def index(self, width, backend=None, *, candidates=None):
+        if candidates is not None and backend != "cascade":
+            raise ValueError("Candidate count applies only to cascade")
         if self.kind == "peaks":
             if backend not in (None, "inverted"):
                 raise ValueError("Peak pairs require the inverted index")
@@ -97,7 +99,7 @@ class Catalog:
         backend = backend or "linear"
         if backend not in INDEXES:
             raise ValueError(f"Unknown frame index: {backend}")
-        return WindowSearch(self, width, backend)
+        return WindowSearch(self, width, backend, candidates)
 
 
 class SharedWindows:
@@ -120,7 +122,7 @@ class SharedWindows:
 
 
 class WindowSearch:
-    def __init__(self, catalog, width, backend):
+    def __init__(self, catalog, width, backend, candidates=None):
         if width < 1:
             raise ValueError("Empty query")
         self.feature = catalog.feature
@@ -143,7 +145,8 @@ class WindowSearch:
             matrix = np.concatenate([w.swapaxes(1, 2).reshape(len(w), -1) for w in windows])
         else:
             matrix = SharedWindows(blocks, self.owners, width)
-        self.backend = INDEXES[backend](matrix, self.owners, self.feature.metric)
+        options = {} if candidates is None else {"candidates": candidates}
+        self.backend = INDEXES[backend](matrix, self.owners, self.feature.metric, **options)
 
     def search(self, sequence, k=5):
         if self.feature.metric == "hamming" and sequence.dtype != bool:

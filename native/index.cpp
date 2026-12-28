@@ -63,7 +63,7 @@ class Index {
     using Matrix = py::array_t<T, py::array::c_style | py::array::forcecast>;
     static constexpr bool binary = std::is_same_v<T, uint64_t>;
     Matrix data;
-    Rows owners;
+    Rows owners, starts;
     std::string method;
     int n, dim, tracks, stride;
     Node root;
@@ -369,6 +369,13 @@ public:
         tracks = 1 + *std::max_element(owners.begin(), owners.end());
         if (n + size_t(tracks) * (width - 1) != size_t(data.shape(0)))
             throw std::invalid_argument("Invalid frame layout");
+        if (!std::is_sorted(owners.begin(), owners.end()))
+            throw std::invalid_argument("Expected contiguous tracks");
+        for (int i = 0; i < n; ++i) {
+            if (i == 0 || owners[i] != owners[i-1]) starts.push_back(i);
+        }
+        if (int(starts.size()) != tracks) throw std::invalid_argument("Missing track ID");
+        starts.push_back(n);
         Rows ids(n);
         std::iota(ids.begin(), ids.end(), 0);
         if (method == "linear") root.rows = std::move(ids);
@@ -393,9 +400,62 @@ public:
         return {vector<Hit>(top.leaders.begin(), top.leaders.end()), top.evaluations};
     }
 
+    // The screen keeps one minimum per recording, independent of its length.
+    // It never exposes a coarse offset to the exact verification step.
+    using Code = std::conditional_t<binary, uint64_t, uint8_t>;
+    using Codes = py::array_t<Code, py::array::c_style | py::array::forcecast>;
+
+    Rows shortlist(Codes codes, Codes query, int budget) const {
+        if (codes.ndim() != 2 || codes.shape(0) != n || codes.shape(1) <= 0 ||
+            codes.shape(1) > 32768 || query.size() != codes.shape(1) || budget < 1)
+            throw std::invalid_argument("Invalid screen dimensions or candidate count");
+        const int width = int(codes.shape(1));
+        const Code* x = codes.data();
+        const Code* q = query.data();
+        vector<std::pair<int, int>> ranks;
+        ranks.reserve(tracks);
+        for (int t = 0; t < tracks; ++t) {
+            int best = INT_MAX;
+            for (int i = starts[t]; i < starts[t + 1]; ++i, x += width) {
+                int d = 0;
+                if constexpr (binary) {
+                    for (int j = 0; j < width; ++j)
+                        d += __builtin_popcountll(x[j] ^ q[j]);
+                } else {
+                    for (int j = 0; j < width; ++j) {
+                        int delta = int(x[j]) - int(q[j]);
+                        d += delta * delta;
+                    }
+                }
+                best = std::min(best, d);
+            }
+            ranks.emplace_back(best, t);
+        }
+        if (budget < tracks) {
+            std::nth_element(ranks.begin(), ranks.begin() + budget, ranks.end());
+            ranks.resize(budget);
+        }
+        Rows ids;
+        for (auto hit : ranks) ids.push_back(hit.second);
+        return ids;
+    }
+
+    std::pair<vector<Hit>, size_t> verify(Matrix query, int k, const Rows& ids) const {
+        if (query.size() != dim || k < 1 || ids.empty())
+            throw std::invalid_argument("Invalid verification request");
+        TopK top(owners, tracks, k);
+        for (int t : ids) {
+            if (t < 0 || t >= tracks) throw std::invalid_argument("Invalid track ID");
+            for (int i = starts[t]; i < starts[t + 1]; ++i) check(i, query.data(), top);
+        }
+        return {vector<Hit>(top.leaders.begin(), top.leaders.end()), top.evaluations};
+    }
+
     static void bind(py::module_& m, const char* name) {
         py::class_<Index>(m, name)
             .def(py::init<Matrix, Rows, std::string, int>())
+            .def("shortlist", &Index::shortlist)
+            .def("verify", &Index::verify)
             .def("search", &Index::search);
     }
 };

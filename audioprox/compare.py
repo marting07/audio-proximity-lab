@@ -66,17 +66,24 @@ def measure(out, backend, count=None):
         queries = {key: f[key][ids] for key in ("clean", "noisy", "offsets")}
 
     t0 = perf_counter()
-    index = catalog.index(meta["width"], backend)
+    method, _, suffix = backend.partition("-")
+    candidates = int(suffix) if suffix else None
+    index = catalog.index(meta["width"], method, candidates=candidates)
     build_s = perf_counter() - t0
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_mib = peak / (1024 ** 2 if sys.platform == "darwin" else 1024)
     results = []
     for case in ("clean", "noisy"):
         times, errors, ranks, counts, hits5 = [], [], [], [], 0
+        screen, verify, retained = [], [], 0
         for i, offset, seq in zip(ids, queries["offsets"], queries[case]):
             t0 = perf_counter()
             hits = index.search(seq, k=5)
             times.append((perf_counter() - t0) * 1000)
+            if method == "cascade":
+                screen.append(index.backend.screen_ms)
+                verify.append(index.backend.verify_ms)
+                retained += int(i) in index.backend.candidate_ids
             counts.append(index.backend.evaluations)
             ranks.append([[h.track, h.seconds, h.distance] for h in hits])
             hits5 += any(h.track == names[i] for h in hits)
@@ -93,7 +100,16 @@ def measure(out, backend, count=None):
             raise RuntimeError(f"Incorrect exact results for {backend}/{case}")
         overlap = sum(len({h[0] for h in a} & {h[0] for h in b})
                       for a, b in zip(ranks, expected))
+        agreement = sum(a[0] == b[0] for a, b in zip(ranks, expected))
+        audit = {}
+        if method == "cascade":
+            audit = dict(candidate_tracks=len(index.backend.candidate_ids),
+                         source_retained=retained,
+                         screen_windows=index.backend.window_count,
+                         screen_p50_ms=round(float(np.median(screen)), 4),
+                         verify_p50_ms=round(float(np.median(verify)), 4))
         results.append(dict(
+            top1_agreement=agreement, **audit,
             index=backend, case=case, queries=len(ids), top1=len(errors), top5=hits5,
             recall5=round(overlap / sum(map(len, expected)), 5),
             median_error_s=round(float(np.median(errors)), 4) if errors else None,
@@ -151,16 +167,40 @@ def report(out, backends):
                 f"| {r['build_s']:.3f} | {r['peak_mib']:.1f} |"
             )
         lines.append("")
+    stages = [r for r in results if "source_retained" in r]
+    if stages:
+        lines += [
+            "### Selección y verificación", "",
+            "| Condición | Candidatas | Origen retenido | Top 1 idéntico | Selección p50 ms | Verificación p50 ms |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+        for r in stages:
+            lines.append(
+                f"| {r['case']} | {r['candidate_tracks']} | {r['source_retained']} "
+                f"| {r['top1_agreement']} | {r['screen_p50_ms']:.3f} | {r['verify_p50_ms']:.3f} |"
+            )
+        lines += ["", "Las distancias de la segunda etapa cuentan solo verificaciones completas.",
+                  "La selección recorre todas las ventanas con códigos reducidos.", ""]
     (out / "report.md").write_text("\n".join(lines), encoding="utf-8")
     (out / "summary.json").write_text(json.dumps(dict(trial=meta, results=results), indent=2) + "\n")
 
 
-def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None):
-    if count is not None and not 1 <= count <= limit:
-        raise ValueError("Query count must be between 1 and the catalog size")
+def trial_keys(backends, budgets=None):
     if not set(backends) <= INDEXES.keys():
         raise ValueError("Invalid backend")
     keys = list(dict.fromkeys(["linear", *backends]))
+    if budgets is not None:
+        if "cascade" not in keys or not budgets or min(budgets) < 1:
+            raise ValueError("Positive budgets require the cascade index")
+        i = keys.index("cascade")
+        keys[i:i+1] = [f"cascade-{b}" for b in dict.fromkeys(budgets)]
+    return keys
+
+
+def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None, budgets=None):
+    if count is not None and not 1 <= count <= limit:
+        raise ValueError("Query count must be between 1 and the catalog size")
+    keys = trial_keys(backends, budgets)
     meta = prepare(folder, out, kind, limit, seconds, seed, snr)
     print(json.dumps(meta), flush=True)
     run(out, keys, count)

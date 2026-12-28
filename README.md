@@ -6,9 +6,9 @@ afecta a los aciertos, la precisión temporal y el tiempo de búsqueda.
 
 | Huella | Representación | Comparación | Índices |
 | --- | --- | --- | --- |
-| `ses` | Entropía espectral, 24 bits por paso | Hamming normalizada | 7 exactos y 3 aproximados |
-| `sfs` | Planitud espectral, 24 valores por trama | Euclídea | 7 exactos y 3 aproximados |
-| `tes` | Entropía temporal, un bit por segundo después de la primera trama | Hamming normalizada | 7 exactos y 3 aproximados |
+| `ses` | Entropía espectral, 24 bits por paso | Hamming normalizada | 7 exactos y 4 aproximados |
+| `sfs` | Planitud espectral, 24 valores por trama | Euclídea | 7 exactos y 4 aproximados |
+| `tes` | Entropía temporal, un bit por segundo después de la primera trama | Hamming normalizada | 7 exactos y 4 aproximados |
 | `peaks` | Pares de picos del espectrograma | Votos por desfase | `inverted` |
 
 Las tres primeras siguen el manuscrito de Antonio Camarena-Ibarrola y Edgar Chávez,
@@ -55,7 +55,36 @@ Las escalas de métodos diferentes son independientes. La búsqueda por distanci
 devuelve vecinos incluso para una consulta desconocida. Identificar grabaciones
 ajenas al catálogo requiere calibrar un umbral con ejemplos negativos.
 
-## Comparar los diez índices con un comando
+## Dimensionalidad y búsqueda en dos etapas
+
+[Estudio de las 999 pistas](docs/cascada.md) · [Evaluación de una migración a Rust](docs/migracion-rust.md)
+
+El índice `cascade` busca primero pistas con una versión reducida de la consulta.
+Después compara cada posible inicio de las pistas seleccionadas con la huella
+completa. Solo esa verificación es exacta. Una pista descartada durante la
+selección ya no puede aparecer en el resultado final.
+
+```bash
+audioprox search data/ses.npz data/demo/query.wav --index cascade --candidates 64
+audioprox compare data/demo/tracks --limit 6 --output data/etapas --indexes cascade --budgets 5 6
+audioprox profile data/etapas
+audioprox geometry data/demo/tracks --limit 6 --long-tes 12 --output data/geometria.json
+```
+
+- El número predeterminado de candidatas es 64. Se consideran al menos k pistas
+  si están disponibles. La selección usa el mínimo de cada pista y desempata
+  por ruta. Cada pista recibe una sola posición en la lista de candidatas.
+- Para SES y TES se eligen hasta 384 posiciones de bit sin reemplazo con semilla
+  fija 42. En consultas cortas de TES se conservan todos los bits, por lo que
+  el filtro apenas aporta ahorro. Para SFS se promedia cada banda en hasta
+  cuatro bloques temporales y se cuantiza cada promedio a un byte.
+- `profile` lee un ensayo guardado. Calcula PCA sobre todas las ventanas por
+  bloques y estima la concentración con 100 000 pares aleatorios por defecto.
+- `geometry` calcula las distancias entre todas las parejas de recortes de pistas
+  distintas, con coste cuadrático en el número de pistas. Además contrasta TES
+  con los primeros 29 s de cada pista. Ajusta `--long-tes` si el audio es más corto.
+
+## Comparar los once índices con un comando
 
 [Resultados en 999 pistas](docs/resultados.md) · [Implementación de los índices](#índices-y-límites)
 
@@ -86,7 +115,9 @@ Para cada índice exacto se verifica también la igualdad de orden, inicio y dis
 El p50 y el p95 miden el tiempo por búsqueda, excluyendo lectura, extracción y
 construcción. El pico de memoria es el máximo residente del proceso hasta terminar
 la construcción, incluidos entorno, datos y temporales. La columna de distancias
-cuenta evaluaciones de la métrica por consulta. Las operaciones auxiliares como
+cuenta evaluaciones de la métrica por consulta. En `cascade` solo cuenta las
+comparaciones completas de la segunda etapa. La selección evalúa todas las
+ventanas con la representación reducida. Las operaciones auxiliares como
 las proyecciones y la comparación de permutaciones solo se reflejan en el tiempo.
 
 ## Comparación rápida de huellas
@@ -149,8 +180,9 @@ ventana por pista y se desempata por ruta y después por inicio.
 | `perm` | Permutaciones | Compara los rangos de 32 referencias con distancia de Spearman de tipo *footrule*. Revisa el 5 % de las ventanas, con mínimo de 256 si hay suficientes. |
 | `lsh` | Locality-sensitive hashing | 24 tablas de 10 bits muestreados en Hamming o 8 proyecciones gaussianas de ancho 6 en L2. |
 | `hnsw` | HNSW de FAISS | M de 16, efConstruction de 100 y efSearch de 128. Empieza con hasta 128 ventanas y amplía la consulta si aparecen menos de k pistas. |
+| `cascade` | Dos etapas | Selección por pistas con códigos reducidos y verificación exhaustiva en cada candidata. |
 
-Los tres últimos son aproximados. Recalculan distancias sobre candidatos y amplían
+Los cuatro últimos son aproximados. Recalculan distancias sobre candidatos y amplían
 la búsqueda si faltan pistas distintas. HNSW usa bits empaquetados para Hamming o planitud
 cuantizada en 8 bits por componente para el grafo SFS y vuelve a evaluar las candidatas con la métrica original. Las evaluaciones
 de HNSW incluyen el contador de FAISS, cuando está disponible, y el reordenamiento.
