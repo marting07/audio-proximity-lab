@@ -57,7 +57,7 @@ ajenas al catálogo requiere calibrar un umbral con ejemplos negativos.
 
 ## Elegir C++ o Rust
 
-[Memoria compartida y latencia en 999 pistas](docs/memoria.md) · [Ensayo original con copia](docs/motores.md)
+[SIMD y paralelismo en 999 pistas](docs/simd.md) · [Memoria compartida y latencia en 999 pistas](docs/memoria.md) · [Ensayo original con copia](docs/motores.md)
 
 C++ sigue siendo el motor predeterminado. Para habilitar Rust instala además
 la extensión PyO3 desde la raíz, con Rust 1.88 o posterior y Cargo en el PATH.
@@ -96,6 +96,30 @@ python -m unittest discover -s tests -v
 - Desde la versión 0.4, LAESA y permutaciones reciben las mismas referencias
   de NumPy en ambos motores. Las candidatas de `perm` pueden cambiar respecto
   a versiones que elegían esas referencias en C++.
+
+### SIMD e hilos
+
+A partir de la versión 0.6, actualiza ambas extensiones con
+`python -m pip install -e .` y `python -m pip install ./rust`.
+El valor predeterminado es un hilo y `--kernel auto`, que selecciona NEON
+en compilaciones ARM64 con esa extensión y `portable` en las demás.
+Puedes solicitar `--kernel portable` o exigir NEON con `--kernel neon`.
+Usa entre 1 y 64 hilos por índice. Reutiliza el índice para amortizar el
+coste de crear los hilos.
+
+```bash
+audioprox search data/ses.npz data/demo/query.wav --index linear --engine cpp --threads 8
+audioprox search data/ses.npz data/demo/query.wav --index cascade --engine rust --threads 4
+audioprox engines data/ensayo --output data/lotes --indexes linear vp kd --threads 4 --batch-size 3
+```
+
+`linear` y las dos etapas de `cascade` reparten las pistas de una consulta.
+Para los demás índices nativos, una consulta recorre el índice en un solo hilo.
+Usa `search_batch` para repartir consultas entre hilos y conservar su orden.
+En cascada se mantiene el reparto por pistas dentro de cada consulta.
+En `engines`, `--batch-size` mayor que uno mide el tiempo por lote y las
+consultas por segundo. La opción independiente `--parallel` ejecuta los
+procesos de C++ y Rust simultáneamente.
 
 ## Dimensionalidad y búsqueda en dos etapas
 
@@ -236,13 +260,16 @@ Para varias consultas de la misma longitud, reutiliza el índice en Python.
 
 ```python
 from pathlib import Path
+import numpy as np
 from audioprox.catalog import Catalog
 from audioprox.features import read_wav
 
 catalog = Catalog.load("data/ses.npz")
 query = catalog.feature.extract(read_wav(Path("data/demo/query.wav")))
-index = catalog.index(len(query), "kd")
+index = catalog.index(len(query), "kd", threads=4)
 print(index.search(query, k=3))
+batch = np.stack([query, query])
+print(index.search_batch(batch, k=3))
 ```
 
 Para añadir una huella de tramas, registra en `audioprox/features.py` su extractor,

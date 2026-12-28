@@ -1,11 +1,12 @@
 //! Shared storage and metrics for both the exhaustive and indexed paths.
+use crate::execution::Execution;
 use std::ops::{Deref, Range};
 
-pub trait Metric: Copy {
-    type Code: Copy;
+pub trait Metric: Copy + Send + Sync {
+    type Code: Copy + Sync;
     const BINARY: bool;
-    fn distance(x: &[Self], y: &[Self]) -> f64;
-    fn screen(x: &[Self::Code], y: &[Self::Code]) -> u32;
+    fn distance(x: &[Self], y: &[Self], neon: bool) -> f64;
+    fn screen(x: &[Self::Code], y: &[Self::Code], neon: bool) -> u32;
     fn coordinate(x: &[Self], axis: usize) -> f64;
 }
 
@@ -14,11 +15,17 @@ impl Metric for u64 {
     const BINARY: bool = true;
 
     #[inline]
-    fn distance(x: &[Self], y: &[Self]) -> f64 {
-        Self::screen(x, y) as f64
+    fn distance(x: &[Self], y: &[Self], neon: bool) -> f64 {
+        Self::screen(x, y, neon) as f64
     }
     #[inline]
-    fn screen(x: &[u64], y: &[u64]) -> u32 {
+    fn screen(x: &[u64], y: &[u64], neon: bool) -> u32 {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if neon {
+            return crate::neon::bits(x, y);
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        let _ = neon;
         #[inline]
         fn count(x: &[u64], y: &[u64]) -> u32 {
             x.iter().zip(y).map(|(a, b)| (a ^ b).count_ones()).sum()
@@ -40,7 +47,13 @@ impl Metric for f64 {
     const BINARY: bool = false;
 
     #[inline]
-    fn distance(x: &[Self], y: &[Self]) -> f64 {
+    fn distance(x: &[Self], y: &[Self], neon: bool) -> f64 {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if neon {
+            return crate::neon::l2(x, y);
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        let _ = neon;
         // Same eight accumulators and reduction order as the C++ kernel.
         let mut lanes = [0.0; 8];
         let (xs, tail_x) = x.as_chunks::<8>();
@@ -59,7 +72,13 @@ impl Metric for f64 {
     }
 
     #[inline]
-    fn screen(x: &[u8], y: &[u8]) -> u32 {
+    fn screen(x: &[u8], y: &[u8], neon: bool) -> u32 {
+        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        if neon {
+            return crate::neon::quantized(x, y);
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_feature = "neon")))]
+        let _ = neon;
         #[inline]
         fn squared(x: &[u8], y: &[u8]) -> u32 {
             x.iter()
@@ -86,6 +105,7 @@ pub type Results = (Vec<Hit>, usize);
 
 /// Independent of the sample buffer, so the index can outlive a NumPy borrow.
 pub struct Layout {
+    pub exec: Execution,
     sample_count: usize,
     pub owners: Vec<u32>,
     starts: Vec<usize>,
@@ -125,6 +145,7 @@ impl Layout {
         }
         starts.push(labels.len());
         Ok(Self {
+            exec: Execution::default(),
             sample_count: samples.len(),
             owners,
             starts,
@@ -153,17 +174,16 @@ impl Layout {
         if q.is_empty() || q.len() > 32768 || codes.len() != self.len() * q.len() || budget == 0 {
             return Err("Invalid screen dimensions or candidate count");
         }
-        let mut scores = Vec::with_capacity(self.tracks());
-        for t in 0..self.tracks() {
+        let mut scores = self.exec.map(self.tracks(), |t| {
             let r = self.range(t);
             let block = &codes[r.start * q.len()..r.end * q.len()];
             let min = block
                 .chunks_exact(q.len())
-                .map(|x| T::screen(x, q))
+                .map(|x| T::screen(x, q, self.exec.neon))
                 .min()
                 .unwrap();
-            scores.push((min, t));
-        }
+            (min, t)
+        });
         if budget < scores.len() {
             scores.select_nth_unstable(budget);
             scores.truncate(budget);
@@ -201,21 +221,26 @@ impl<T: Metric> Corpus<'_, T> {
         &self.samples[start..start + self.dim]
     }
     // Reuse overlapping frames. A track contributes exactly one local minimum.
-    pub fn scan(&self, q: &[T], k: usize, tracks: impl Iterator<Item = usize>) -> Results {
+    pub fn scan(&self, q: &[T], k: usize, ids: Option<&[usize]>) -> Results {
         let mut top = Top::new(self, k);
-        for t in tracks {
+        let n = ids.map_or_else(|| self.tracks(), <[usize]>::len);
+        let minima = self.exec.map(n, |i| {
+            let t = ids.map_or(i, |list| list[i]);
             let r = self.range(t);
             let base = r.start * self.stride + t * (self.dim - self.stride);
-            let mut best = (f64::INFINITY, usize::MAX);
-            top.count += r.len();
-            for (j, id) in r.enumerate() {
+            let mut best = (f64::INFINITY, r.start);
+            for (j, id) in r.clone().enumerate() {
                 let offset = base + j * self.stride;
-                let d = T::distance(&self.samples[offset..offset + self.dim], q);
+                let d = T::distance(&self.samples[offset..offset + self.dim], q, self.exec.neon);
                 if d < best.0 {
                     best = (d, id);
                 }
             }
-            top.offer(best.1, best.0);
+            (best, r.len())
+        });
+        for ((distance, id), count) in minima {
+            top.count += count;
+            top.offer(id, distance);
         }
         top.finish()
     }
@@ -267,7 +292,7 @@ impl<'a, T: Metric> Top<'a, T> {
     }
     #[inline]
     pub fn check(&mut self, id: usize, q: &[T]) -> f64 {
-        let d = T::distance(self.db.row(id), q);
+        let d = T::distance(self.db.row(id), q, self.db.exec.neon);
         self.count += 1;
         self.offer(id, d);
         d

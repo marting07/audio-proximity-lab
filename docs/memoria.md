@@ -1,5 +1,7 @@
 # Memoria compartida entre Rust y NumPy en 999 pistas
 
+Este informe corresponde a la versión 0.5. Consulta también la [comparación con SIMD e hilos de la versión 0.6](simd.md).
+
 **La búsqueda lineal en Rust evita copiar 9,33 MiB por índice SES y
 29,27 MiB por índice SFS.** En el ensayo controlado, la mediana del pico
 residente del proceso bajó de 197,7 a 185,1 MiB en SES y de 193,6 a

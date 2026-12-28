@@ -70,7 +70,7 @@ impl Tree {
         let mut entries: Vec<_> = ids
             .into_iter()
             .map(|i| {
-                let d = |p| T::distance(db.row(i), db.row(p));
+                let d = |p| T::distance(db.row(i), db.row(p), db.exec.neon);
                 (i, [d(first), second.map_or(0.0, d)])
             })
             .collect();
@@ -184,7 +184,11 @@ impl BK {
         for id in 1..db.len() {
             let mut pos = 0;
             loop {
-                let key = Self::shell::<T>(T::distance(db.row(nodes[pos].pivot), db.row(id)));
+                let key = Self::shell::<T>(T::distance(
+                    db.row(nodes[pos].pivot),
+                    db.row(id),
+                    db.exec.neon,
+                ));
                 if key == 0 {
                     nodes[pos].duplicates.push(id);
                     break;
@@ -229,7 +233,7 @@ impl Cluster {
         while let Some(center) = ids.pop() {
             let mut order: Vec<_> = ids
                 .drain(..)
-                .map(|i| (T::distance(db.row(i), db.row(center)), i))
+                .map(|i| (T::distance(db.row(i), db.row(center), db.exec.neon), i))
                 .collect();
             if order.len() > 1024 {
                 order.select_nth_unstable_by(1024, |a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));

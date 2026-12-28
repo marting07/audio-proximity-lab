@@ -1,6 +1,9 @@
 //! The index retains NumPy storage, never a pointer or slice into Python memory.
 //! A fresh read guard bounds every access to the duration of the native call.
+mod execution;
 mod metric;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod neon;
 mod table;
 mod trees;
 
@@ -44,7 +47,7 @@ impl Method {
     fn search<T: Metric>(&self, db: &Corpus<T>, q: &[T], k: usize) -> Results {
         let mut top = Top::new(db, k);
         match self {
-            Method::Linear => return db.scan(q, k, 0..db.tracks()),
+            Method::Linear => return db.scan(q, k, None),
             Method::Tree(t) => t.visit(&mut top, q, 0.0),
             Method::Bk(nodes) => BK::visit(nodes, &mut top, q),
             Method::Clusters(groups) => Cluster::visit(groups, &mut top, q),
@@ -101,7 +104,8 @@ macro_rules! expose {
         #[pymethods]
         impl $name {
             #[new]
-            #[pyo3(signature = (matrix, owners, method, width, pivots=Vec::new(), *, shared=false))]
+            #[pyo3(signature = (matrix, owners, method, width, pivots=Vec::new(), *, shared=false, kernel="auto", threads=1))]
+            #[allow(clippy::too_many_arguments)]
             fn new(
                 matrix: PyReadonlyArray2<'_, $value>,
                 owners: PyReadonlyArray1<'_, i64>,
@@ -109,6 +113,8 @@ macro_rules! expose {
                 width: usize,
                 pivots: Vec<usize>,
                 shared: bool,
+                kernel: &str,
+                threads: usize,
             ) -> PyResult<Self> {
                 if !matrix.is_c_contiguous()
                     || !matrix.data().is_aligned()
@@ -120,8 +126,9 @@ macro_rules! expose {
                     return Err(PyValueError::new_err("Shared catalog must be read-only"));
                 }
                 let samples = matrix.as_slice()?;
-                let layout = Layout::new(samples, matrix.shape()[1], owners.as_slice()?, width)
+                let mut layout = Layout::new(samples, matrix.shape()[1], owners.as_slice()?, width)
                     .map_err(PyValueError::new_err)?;
+                layout.exec = execution::Execution::new(kernel,threads).map_err(PyValueError::new_err)?;
                 let db = layout.view(samples).map_err(PyValueError::new_err)?;
                 let method = Method::build(&db, method, pivots).map_err(PyValueError::new_err)?;
                 let storage = if !shared {
@@ -134,6 +141,38 @@ macro_rules! expose {
                     storage,
                     method,
                 }))
+            }
+
+            #[getter]
+            fn threads(&self) -> usize {
+                self.0.layout.exec.threads()
+            }
+
+            #[getter]
+            fn kernel(&self) -> &'static str {
+                if self.0.layout.exec.neon { "neon" } else { "portable" }
+            }
+
+            fn search_batch(
+                &self,
+                py: Python<'_>,
+                queries: PyReadonlyArray2<'_, $value>,
+                k: usize,
+            ) -> PyResult<Vec<Results>> {
+                let dim = self.0.layout.dim;
+                if !queries.is_c_contiguous()
+                    || !queries.data().is_aligned()
+                    || queries.shape()[1] != dim
+                    || k == 0
+                {
+                    return Err(PyValueError::new_err("Invalid batch"));
+                }
+                let values = queries.as_slice()?;
+                self.0.with_corpus(py, |db| {
+                    db.exec.map(values.len() / dim, |i| {
+                        self.0.method.search(db, &values[i * dim..(i + 1) * dim], k)
+                    })
+                })
             }
 
             #[getter]
@@ -187,7 +226,7 @@ macro_rules! expose {
                 {
                     return Err(PyValueError::new_err("Invalid verification request"));
                 }
-                self.0.with_corpus(py, |db| db.scan(q, k, ids.into_iter()))
+                self.0.with_corpus(py, |db| db.scan(q, k, Some(&ids)))
             }
         }
     };
@@ -211,10 +250,10 @@ mod tests {
         let samples = [3_u64, 0, 0, 1, 1];
         let layout = Layout::new(&samples, 1, &[0, 0, 1, 2, 2], 1).unwrap();
         let db = layout.view(&samples).unwrap();
-        let (hits, count) = db.scan(&[0], 2, [2, 1, 0].into_iter());
+        let (hits, count) = db.scan(&[0], 2, Some(&[2, 1, 0]));
         assert_eq!(count, 5);
         assert_eq!(hits, vec![(0.0, 1), (0.0, 2)]);
-        assert_eq!(u64::distance(&[0; 9], &[u64::MAX; 9]), 576.0);
+        assert_eq!(u64::distance(&[0; 9], &[u64::MAX; 9], false), 576.0);
     }
 
     #[test]
@@ -224,9 +263,9 @@ mod tests {
         let db = layout.view(&samples).unwrap();
         assert_eq!(db.row(1), &[2., 3.]);
         assert_eq!(db.row(2), &[4., 5.]);
-        let (hits, _) = db.scan(&[3., 4.], 2, 0..2);
+        let (hits, _) = db.scan(&[3., 4.], 2, None);
         assert_eq!(hits, vec![(2.0_f64.sqrt(), 1), (2.0_f64.sqrt(), 2)]);
-        assert_eq!(f64::screen(&[255; 96], &[0; 96]), 96 * 255 * 255);
+        assert_eq!(f64::screen(&[255; 96], &[0; 96], false), 96 * 255 * 255);
     }
 
     #[test]
@@ -250,11 +289,7 @@ mod tests {
         for method in ["kd", "bk", "vp", "mvp", "lc", "laesa"] {
             let ix = Method::build(&db, method, (0..16).collect()).unwrap();
             for q in [[0], [31], [u64::MAX], [1023]] {
-                assert_eq!(
-                    ix.search(&db, &q, 5).0,
-                    db.scan(&q, 5, 0..db.tracks()).0,
-                    "{method}"
-                );
+                assert_eq!(ix.search(&db, &q, 5).0, db.scan(&q, 5, None).0, "{method}");
             }
         }
     }

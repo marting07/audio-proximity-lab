@@ -12,13 +12,15 @@ from .approximate import HNSW, LSH
 def native_module(engine):
     if engine == "cpp":
         from . import _native
+        if not hasattr(_native.Binary, "search_batch"):
+            raise ValueError("Update C++ extension with python -m pip install -e .")
         return _native
     if engine in ("rust", "rust-copy"):
         try:
             import audioprox_rust
         except ImportError as exc:
             raise ValueError("Rust extension unavailable. Run python -m pip install ./rust") from exc
-        if not hasattr(audioprox_rust.Binary, "shared_bytes"):
+        if not hasattr(audioprox_rust.Binary, "search_batch"):
             raise ValueError("Update Rust extension with python -m pip install ./rust")
         return audioprox_rust
     raise ValueError(f"Unknown engine: {engine}")
@@ -35,7 +37,7 @@ def packed(vectors):
 
 
 class MetricIndex:
-    def __init__(self, vectors, owners, metric, *, method, engine="cpp"):
+    def __init__(self, vectors, owners, metric, *, method, engine="cpp", kernel="auto", threads=1):
         native = native_module(engine)
         args = []
         if method in ("laesa", "perm"):
@@ -46,7 +48,7 @@ class MetricIndex:
         matrix = packed(vectors) if self.binary else vectors.frames
         constructor = native.Binary if self.binary else native.Euclidean
         width = 1 if self.binary else vectors.width
-        options = {}
+        options = dict(kernel=kernel, threads=threads)
         if engine == "rust":
             # Both arrays are private products of packing/concatenation. Freeze
             # the uint8 backing store as well as its uint64 view for Hamming.
@@ -62,15 +64,22 @@ class MetricIndex:
         hits, self.evaluations = self.engine.search(packed(q) if self.binary else q, k)
         return hits
 
+    def search_batch(self, queries, k):
+        rows = packed(queries) if self.binary else queries
+        results = self.engine.search_batch(rows, k)
+        self.evaluations = sum(count for _, count in results)
+        return [hits for hits, _ in results]
+
 
 class Cascade(MetricIndex):
     """Select tracks by compact window scores, then scan all their exact offsets."""
 
-    def __init__(self, vectors, owners, metric, *, candidates=64, engine="cpp"):
+    def __init__(self, vectors, owners, metric, *, candidates=64, engine="cpp", kernel="auto", threads=1):
         self.budget = index(candidates)
         if self.budget < 1:
             raise ValueError("Candidate count must be positive")
-        super().__init__(vectors, owners, metric, method="linear", engine=engine)
+        super().__init__(vectors, owners, metric, method="linear", engine=engine,
+                         kernel=kernel, threads=threads)
         self.window_count = len(owners)
         if self.binary:
             # Sample the same bit positions in the query and every database window.
@@ -110,9 +119,25 @@ class Cascade(MetricIndex):
         self.verify_ms = (perf_counter_ns() - t1) / 1e6
         return hits
 
+    def search_batch(self, queries, k):
+        # Each stage already splits tracks. Avoid a second level of workers.
+        results, count = [], 0
+        for query in queries:
+            results.append(self.search(query, k))
+            count += self.evaluations
+        self.evaluations = count
+        return results
+
 
 EXACT = ("linear", "kd", "vp", "bk", "mvp", "lc", "laesa")
 APPROX = ("perm", "lsh", "hnsw", "cascade")
 NATIVE = (*EXACT, "perm", "cascade")
 INDEXES = {name: partial(MetricIndex, method=name) for name in (*EXACT, "perm")}
 INDEXES.update(lsh=LSH, hnsw=HNSW, cascade=Cascade)
+
+
+def single_options(method, kernel, threads):
+    """A single tree/table traversal is serial. Use search_batch for those indexes."""
+    if method not in NATIVE:
+        return {}
+    return dict(kernel=kernel, threads=threads if method in ("linear", "cascade") else 1)

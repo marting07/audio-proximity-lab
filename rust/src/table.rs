@@ -36,7 +36,11 @@ impl Table {
         }
         let mut values = Vec::with_capacity(db.len() * m);
         for i in 0..db.len() {
-            values.extend(pivots.iter().map(|&p| T::distance(db.row(i), db.row(p))));
+            values.extend(
+                pivots
+                    .iter()
+                    .map(|&p| T::distance(db.row(i), db.row(p), db.exec.neon)),
+            );
             if permutation {
                 ranks(&mut values[i * m..]);
             }

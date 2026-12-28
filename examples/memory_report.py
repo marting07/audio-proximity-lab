@@ -18,6 +18,10 @@ def summarize(folders):
     fields = ("fingerprint", "tracks", "windows", "seed", "seconds", "snr_db", "query_source")
     methods = [pair["cpp"]["index"] for pair in first["methods"]]
     for trial in trials:
+        if trial.get("batch_size", 1) != 1:
+            raise ValueError("Expected timings of individual queries")
+        if any(trial.get(k) != first.get(k) for k in ("threads", "kernel")):
+            raise ValueError("Execution settings differ")
         if not trial["complete"] or trial["parallel"] or not trial["include_copy"]:
             raise ValueError("Expected complete sequential --include-copy trials")
         if (any(trial[field] != first[field] for field in fields)

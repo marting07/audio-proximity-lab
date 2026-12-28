@@ -7,10 +7,10 @@ import numpy as np
 
 from .catalog import Catalog, METHODS, wav_paths
 from .features import RATE, read_wav
-from .indexes import EXACT, INDEXES, NATIVE
+from .indexes import EXACT, INDEXES, NATIVE, single_options
 
 
-def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False, engine="cpp"):
+def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False, engine="cpp", *, kernel="auto", threads=1):
     if engine == "rust" and "peaks" in kinds:
         raise ValueError("Peak voting runs outside the native engines")
     methods = NATIVE if engine == "rust" else INDEXES
@@ -43,7 +43,7 @@ def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False, engine="cpp"
         reference = None
         for backend in (["inverted"] if kind == "peaks" else methods):
             t0 = perf_counter()
-            index = catalog.index(width, backend, engine=engine)
+            index = catalog.index(width, backend, engine=engine, **single_options(backend, kernel, threads))
             build_time = perf_counter() - t0
             times, errors, results = [], [], []
             for name, offset, sequence in queries[kind]:
@@ -53,6 +53,8 @@ def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False, engine="cpp"
                 results.append(hits)
                 if hits and hits[0].track == name:
                     errors.append(abs(hits[0].seconds - offset))
+            resolved = index.backend.engine.kernel if backend in NATIVE else None
+            workers = index.backend.engine.threads if backend in NATIVE else None
             del index
             if reference is None:
                 reference = results
@@ -63,6 +65,7 @@ def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False, engine="cpp"
             total = sum(map(len, reference))
             yield {
                 "engine": engine if backend in NATIVE else "external",
+                "kernel": resolved, "threads": workers,
                 "recall5": round(overlap / total, 5) if kind != "peaks" and total else None,
                 "fingerprint": kind, "index": backend, "queries": len(paths),
                 "top1": len(errors), "top5": sum(

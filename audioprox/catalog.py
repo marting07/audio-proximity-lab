@@ -89,7 +89,13 @@ class Catalog:
         sequences = np.split(values, np.cumsum(lengths)[:-1])
         return cls(kind, dict(zip(names, sequences)))
 
-    def index(self, width, backend=None, *, candidates=None, engine="cpp"):
+    def index(self, width, backend=None, *, candidates=None, engine="cpp", kernel="auto", threads=1):
+        if not isinstance(threads, int) or not 1 <= threads <= 64:
+            raise ValueError("Expected 1 to 64 threads")
+        if kernel not in ("auto", "portable", "neon"):
+            raise ValueError("Unknown SIMD kernel")
+        if (threads != 1 or kernel != "auto") and (self.kind == "peaks" or (backend or "linear") not in NATIVE):
+            raise ValueError("Execution settings require a native index")
         if engine not in ("cpp", "rust", "rust-copy"):
             raise ValueError(f"Unknown engine: {engine}")
         if engine != "cpp" and (self.kind == "peaks" or (backend or "linear") not in NATIVE):
@@ -103,7 +109,7 @@ class Catalog:
         backend = backend or "linear"
         if backend not in INDEXES:
             raise ValueError(f"Unknown frame index: {backend}")
-        return WindowSearch(self, width, backend, candidates, engine)
+        return WindowSearch(self, width, backend, candidates, engine, kernel, threads)
 
 
 class SharedWindows:
@@ -126,7 +132,7 @@ class SharedWindows:
 
 
 class WindowSearch:
-    def __init__(self, catalog, width, backend, candidates=None, engine="cpp"):
+    def __init__(self, catalog, width, backend, candidates=None, engine="cpp", kernel="auto", threads=1):
         if width < 1:
             raise ValueError("Empty query")
         self.feature = catalog.feature
@@ -151,20 +157,38 @@ class WindowSearch:
             matrix = SharedWindows(blocks, self.owners, width)
         options = {} if candidates is None else {"candidates": candidates}
         if backend in NATIVE:
-            options["engine"] = engine
+            options.update(engine=engine, kernel=kernel, threads=threads)
         self.backend = INDEXES[backend](matrix, self.owners, self.feature.metric, **options)
 
-    def search(self, sequence, k=5):
+    def _validate(self, sequence, k):
         if self.feature.metric == "hamming" and sequence.dtype != bool:
             raise ValueError("Expected a binary query")
         if self.feature.metric != "hamming" and sequence.dtype != np.float64:
             sequence = np.asarray(sequence, dtype=np.float64)
         if not np.isfinite(sequence).all():
             raise ValueError("Query contains non-finite values")
-        if k < 1 or sequence.shape != (self.width, self.feature.dimensions):
+        if k < 1 or sequence.shape[-2:] != (self.width, self.feature.dimensions):
             raise ValueError("Invalid k or query dimensions")
+        return sequence
+
+    def search(self, sequence, k=5):
+        if sequence.ndim != 2:
+            raise ValueError("Expected one query")
+        sequence = self._validate(sequence, k)
         hits = self.backend.search(sequence.ravel(), min(k, len(self.names)))
-        scale = sequence.size if self.feature.metric == "hamming" else 1
+        return self._matches(hits)
+
+    def search_batch(self, sequences, k=5):
+        """Process equally sized queries in input order on one native index."""
+        if sequences.ndim != 3 or len(sequences) == 0 or not hasattr(self.backend, "search_batch"):
+            raise ValueError("Expected a nonempty batch for a native index")
+        sequences = self._validate(sequences, k)
+        rows = np.ascontiguousarray(sequences).reshape(len(sequences), -1)
+        results = self.backend.search_batch(rows, min(k, len(self.names)))
+        return [self._matches(hits) for hits in results]
+
+    def _matches(self, hits):
+        scale = self.width * self.feature.dimensions if self.feature.metric == "hamming" else 1
         result = []
         for distance, row in hits:
             owner = self.owners[row]

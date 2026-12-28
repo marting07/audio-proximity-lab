@@ -10,6 +10,8 @@
 #include <random>
 #include <set>
 #include <vector>
+#include "kernels.hpp"
+#include "workers.hpp"
 
 namespace py = pybind11;
 using std::vector;
@@ -63,6 +65,8 @@ class Index {
     using Matrix = py::array_t<T, py::array::c_style | py::array::forcecast>;
     static constexpr bool binary = std::is_same_v<T, uint64_t>;
     Matrix data;
+    bool neon;
+    mutable Workers workers;
     Rows owners, starts;
     std::string method;
     int n, dim, tracks, stride;
@@ -81,26 +85,8 @@ class Index {
     }
 
     double distance(const T* x, const T* y) const {
-        if constexpr (binary) {
-            int d = 0;
-            for (int j = 0; j < dim; ++j) d += __builtin_popcountll(x[j] ^ y[j]);
-            return d;
-        } else {
-            double lanes[8] = {};
-            int j = 0;
-            for (; j <= dim - 8; j += 8) {
-                for (int l = 0; l < 8; ++l) {
-                    double delta = x[j + l] - y[j + l];
-                    lanes[l] += delta * delta;
-                }
-            }
-            double sum = std::accumulate(lanes, lanes + 8, 0.0);
-            for (; j < dim; ++j) {
-                double delta = x[j] - y[j];
-                sum += delta * delta;
-            }
-            return std::sqrt(sum);
-        }
+        if constexpr (binary) return kernels::bits(x, y, dim, neon);
+        else return kernels::l2(x, y, dim, neon);
     }
 
     double check(int i, const T* q, TopK& top) const {
@@ -365,8 +351,9 @@ class Index {
     }
 
 public:
-    Index(Matrix x, Rows labels, std::string key, int width, Rows refs = {})
-        : data(std::move(x)), owners(std::move(labels)), method(std::move(key)) {
+    Index(Matrix x, Rows labels, std::string key, int width, Rows refs, const std::string& kernel, int threads)
+        : data(std::move(x)), neon(kernels::select(kernel)), workers(threads),
+          owners(std::move(labels)), method(std::move(key)) {
         if (data.ndim() != 2 || !data.size() || owners.empty() || owners.size() > INT_MAX
             || width <= 0 || (binary && width != 1)
             || data.shape(0) > INT_MAX || data.shape(1) > INT_MAX / 64 / width)
@@ -389,7 +376,7 @@ public:
         starts.push_back(n);
         Rows ids(n);
         std::iota(ids.begin(), ids.end(), 0);
-        if (method == "linear") root.rows = std::move(ids);
+        if (method == "linear") return;
         else if (method == "kd") build_kd(root, std::move(ids), 0);
         else if (method == "vp" || method == "mvp") build_vp(root, std::move(ids), method == "mvp");
         else if (method == "bk") build_bk();
@@ -398,17 +385,63 @@ public:
         else throw std::invalid_argument("Unknown index");
     }
 
-    std::pair<vector<Hit>, size_t> search(Matrix query, int k) const {
-        if (query.size() != dim || k < 1) throw std::invalid_argument("Invalid query");
+    using Result = std::pair<vector<Hit>, size_t>;
+
+    // One local minimum per track. Merge in a fixed order, with global row
+    // as the secondary key, irrespective of worker completion order.
+    Result scan(const T* q, int k, const Rows* ids, bool parallel) const {
+        const size_t count = ids ? ids->size() : size_t(tracks);
+        const T* base = data.data();
+        vector<Hit> minima(count);
+        auto fill = [&](size_t a, size_t b) {
+            for (size_t j = a; j < b; ++j) {
+                int t = ids ? (*ids)[j] : int(j);
+                int start = starts[t];
+                const T* x = base + size_t(start) * stride + size_t(t) * (dim - stride);
+                Hit best{inf, start};
+                for (int i = start; i < starts[t+1]; ++i, x += stride) {
+                    double d = distance(x, q);
+                    if (d < best.first) best = {d, i};
+                }
+                minima[j] = best;
+            }
+        };
+        if (parallel) workers.ranges(count, fill);
+        else fill(0, count);
         TopK top(owners, tracks, k);
-        const T* q = query.data();
-        if (method == "linear") for (int i : root.rows) check(i, q, top);
-        else if (method == "kd") visit_kd(root, q, top, 0);
+        for (auto [d, i] : minima) {
+            int t = owners[i];
+            top.evaluations += starts[t+1] - starts[t];
+            top.offer(i, d);
+        }
+        return {vector<Hit>(top.leaders.begin(), top.leaders.end()), top.evaluations};
+    }
+
+    Result one(const T* q, int k, bool parallel) const {
+        if (method == "linear") return scan(q, k, nullptr, parallel);
+        TopK top(owners, tracks, k);
+        if (method == "kd") visit_kd(root, q, top, 0);
         else if (method == "vp" || method == "mvp") visit_vp(root, q, top);
         else if (method == "bk") visit_bk(q, top);
         else if (method == "lc") visit_clusters(q, top);
         else visit_table(q, top);
         return {vector<Hit>(top.leaders.begin(), top.leaders.end()), top.evaluations};
+    }
+
+    Result search(Matrix query, int k) const {
+        if (query.size() != dim || k < 1) throw std::invalid_argument("Invalid query");
+        return one(query.data(), k, true);
+    }
+
+    vector<Result> search_batch(Matrix queries, int k) const {
+        if (queries.ndim() != 2 || queries.shape(1) != dim || k < 1)
+            throw std::invalid_argument("Invalid batch");
+        const T* q = queries.data();
+        vector<Result> results(queries.shape(0));
+        workers.ranges(results.size(), [&](size_t a, size_t b) {
+            for (size_t i = a; i < b; ++i) results[i] = one(q + i * dim, k, false);
+        });
+        return results;
     }
 
     // The screen keeps one minimum per recording, independent of its length.
@@ -423,25 +456,20 @@ public:
         const int width = int(codes.shape(1));
         const Code* x = codes.data();
         const Code* q = query.data();
-        vector<std::pair<int, int>> ranks;
-        ranks.reserve(tracks);
-        for (int t = 0; t < tracks; ++t) {
-            int best = INT_MAX;
-            for (int i = starts[t]; i < starts[t + 1]; ++i, x += width) {
-                int d = 0;
-                if constexpr (binary) {
-                    for (int j = 0; j < width; ++j)
-                        d += __builtin_popcountll(x[j] ^ q[j]);
-                } else {
-                    for (int j = 0; j < width; ++j) {
-                        int delta = int(x[j]) - int(q[j]);
-                        d += delta * delta;
-                    }
+        vector<std::pair<int, int>> ranks(tracks);
+        workers.ranges(tracks, [&](size_t a, size_t b) {
+            for (size_t t = a; t < b; ++t) {
+                int best = INT_MAX;
+                for (int i = starts[t]; i < starts[t + 1]; ++i) {
+                    const Code* code = x + size_t(i) * width;
+                    int d;
+                    if constexpr (binary) d = kernels::bits(code, q, width, neon);
+                    else d = kernels::quantized(code, q, width, neon);
+                    best = std::min(best, d);
                 }
-                best = std::min(best, d);
+                ranks[t] = {best, int(t)};
             }
-            ranks.emplace_back(best, t);
-        }
+        });
         if (budget < tracks) {
             std::nth_element(ranks.begin(), ranks.begin() + budget, ranks.end());
             ranks.resize(budget);
@@ -454,18 +482,20 @@ public:
     std::pair<vector<Hit>, size_t> verify(Matrix query, int k, const Rows& ids) const {
         if (query.size() != dim || k < 1 || ids.empty())
             throw std::invalid_argument("Invalid verification request");
-        TopK top(owners, tracks, k);
-        for (int t : ids) {
+        for (int t : ids)
             if (t < 0 || t >= tracks) throw std::invalid_argument("Invalid track ID");
-            for (int i = starts[t]; i < starts[t + 1]; ++i) check(i, query.data(), top);
-        }
-        return {vector<Hit>(top.leaders.begin(), top.leaders.end()), top.evaluations};
+        return scan(query.data(), k, &ids, true);
     }
 
     static void bind(py::module_& m, const char* name) {
         py::class_<Index>(m, name)
-            .def(py::init<Matrix, Rows, std::string, int>())
-            .def(py::init<Matrix, Rows, std::string, int, Rows>())
+            .def(py::init<Matrix, Rows, std::string, int, Rows, const std::string&, int>(),
+                 py::arg("matrix"), py::arg("owners"), py::arg("method"), py::arg("width"),
+                 py::arg("pivots") = Rows{}, py::kw_only(), py::arg("kernel") = "auto",
+                 py::arg("threads") = 1)
+            .def_property_readonly("kernel", [](const Index& ix) { return ix.neon ? "neon" : "portable"; })
+            .def_property_readonly("threads", [](const Index& ix) { return ix.workers.size(); })
+            .def("search_batch", &Index::search_batch)
             .def("shortlist", &Index::shortlist)
             .def("verify", &Index::verify)
             .def("search", &Index::search);

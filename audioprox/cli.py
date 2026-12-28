@@ -66,12 +66,18 @@ def main():
     engines.add_argument("--output", type=Path, required=True, help="New results directory")
     engines.add_argument("--indexes", choices=NATIVE, nargs="+", default=["linear", "cascade"])
     engines.add_argument("--budgets", type=positive, nargs="+")
+    engines.add_argument("--batch-size", type=positive, default=1,
+                         help="Time whole batches and report throughput (default individual queries)")
     engines.add_argument("--round", type=positive, default=1,
                          help="Rotate engine order between repeated measurements (starts at 1)")
     engines.add_argument("--include-copy", action="store_true",
                          help="Also measure Rust with an owned catalog, sequential runs only")
     engines.add_argument("--parallel", action="store_true", help="Run both engines at once, with shared load")
     engines.add_argument("--queries", type=positive, help="Seeded subset, default all")
+
+    for target in (search, bench, trial, engines):
+        target.add_argument("--threads", type=positive, default=1, help="Native workers per index (1-64)")
+        target.add_argument("--kernel", choices=("auto", "portable", "neon"), default="auto")
 
     geometry = commands.add_parser("geometry", help="Study pairwise distances and PCA")
     geometry.add_argument("folder", type=Path)
@@ -86,11 +92,14 @@ def main():
     profile.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     try:
+        if getattr(args, "threads", 1) > 64:
+            raise ValueError("Expected 1 to 64 threads")
         if getattr(args, "engine", None) == "rust":
             native_module("rust")
         if args.command == "engines":
             replay(args.folder, args.output, args.indexes, args.budgets, args.queries,
-                   parallel=args.parallel, include_copy=args.include_copy, round_number=args.round)
+                   parallel=args.parallel, include_copy=args.include_copy, round_number=args.round,
+                   kernel=args.kernel, threads=args.threads, batch_size=args.batch_size)
         elif args.command == "build":
             catalog = Catalog.build(args.folder, args.fingerprint)
             catalog.save(args.catalog)
@@ -98,7 +107,8 @@ def main():
         elif args.command == "search":
             catalog = Catalog.load(args.catalog)
             query = catalog.feature.extract(read_wav(args.query))
-            index = catalog.index(len(query), args.index, candidates=args.candidates, engine=args.engine)
+            index = catalog.index(len(query), args.index, candidates=args.candidates, engine=args.engine,
+                                  kernel=args.kernel, threads=args.threads)
             hits = index.search(query, args.k)
             print(json.dumps([asdict(hit) for hit in hits], indent=2, ensure_ascii=False))
         elif args.command == "profile":
@@ -108,10 +118,12 @@ def main():
         elif args.command == "compare":
             indexes = args.indexes or (NATIVE if args.engine == "rust" else list(INDEXES))
             compare(args.folder, args.output, args.fingerprint, args.limit, args.seconds,
-                    args.seed, args.snr, indexes, args.queries, args.budgets, args.engine)
+                    args.seed, args.snr, indexes, args.queries, args.budgets, args.engine,
+                    kernel=args.kernel, threads=args.threads)
         else:
             for row in evaluate(args.folder, list(dict.fromkeys(args.fingerprints)),
-                                args.limit, args.seconds, args.seed, args.snr, args.aligned, args.engine):
+                                args.limit, args.seconds, args.seed, args.snr, args.aligned, args.engine,
+                                kernel=args.kernel, threads=args.threads):
                 print(json.dumps(row))
     except (ValueError, OSError, EOFError, OverflowError) as exc:
         parser.error(str(exc))

@@ -11,7 +11,7 @@ import numpy as np
 
 from .catalog import Catalog, METHODS, wav_paths
 from .features import RATE, read_wav
-from .indexes import EXACT, INDEXES, NATIVE
+from .indexes import EXACT, INDEXES, NATIVE, single_options
 
 
 def prepare(folder, out, kind="ses", limit=999, seconds=5, seed=42, snr=15):
@@ -51,7 +51,7 @@ def prepare(folder, out, kind="ses", limit=999, seconds=5, seed=42, snr=15):
     return meta
 
 
-def measure(out, backend, count=None, engine="cpp"):
+def measure(out, backend, count=None, engine="cpp", *, kernel="auto", threads=1):
     import resource
 
     meta = json.loads((out / "trial.json").read_text())
@@ -68,7 +68,8 @@ def measure(out, backend, count=None, engine="cpp"):
     t0 = perf_counter()
     method, _, suffix = backend.partition("-")
     candidates = int(suffix) if suffix else None
-    index = catalog.index(meta["width"], method, candidates=candidates, engine=engine)
+    index = catalog.index(meta["width"], method, candidates=candidates, engine=engine,
+                          **single_options(method, kernel, threads))
     build_s = perf_counter() - t0
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_mib = peak / (1024 ** 2 if sys.platform == "darwin" else 1024)
@@ -110,6 +111,8 @@ def measure(out, backend, count=None, engine="cpp"):
                          verify_p50_ms=round(float(np.median(verify)), 4))
         results.append(dict(
             top1_agreement=agreement, **audit,
+            kernel=index.backend.engine.kernel if method in NATIVE else None,
+            threads=index.backend.engine.threads if method in NATIVE else None,
             engine=engine if method in NATIVE else "external", index=backend, case=case, queries=len(ids), top1=len(errors), top5=hits5,
             recall5=round(overlap / sum(map(len, expected)), 5),
             median_error_s=round(float(np.median(errors)), 4) if errors else None,
@@ -120,12 +123,12 @@ def measure(out, backend, count=None, engine="cpp"):
     return results
 
 
-def run(out, backends, count=None, engine="cpp"):
+def run(out, backends, count=None, engine="cpp", *, kernel="auto", threads=1):
     # One process per backend to isolate allocations and high-water marks.
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                VECLIB_MAXIMUM_THREADS="1", MKL_NUM_THREADS="1")
     for name in backends:
-        command = [sys.executable, "-m", "audioprox.compare", str(out), name, engine]
+        command = [sys.executable, "-m", "audioprox.compare", str(out), name, engine, kernel, str(threads)]
         if count is not None:
             command.append(str(count))
         try:
@@ -197,7 +200,7 @@ def trial_keys(backends, budgets=None):
     return keys
 
 
-def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None, budgets=None, engine="cpp"):
+def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None, budgets=None, engine="cpp", *, kernel="auto", threads=1):
     if engine == "rust" and not set(backends) <= set(NATIVE):
         raise ValueError("Rust requires native indexes")
     if count is not None and not 1 <= count <= limit:
@@ -205,10 +208,11 @@ def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None, 
     keys = trial_keys(backends, budgets)
     meta = prepare(folder, out, kind, limit, seconds, seed, snr)
     print(json.dumps(meta), flush=True)
-    run(out, keys, count, engine)
+    run(out, keys, count, engine, kernel=kernel, threads=threads)
     report(out, keys)
 
 
 if __name__ == "__main__":
     print(json.dumps(measure(Path(sys.argv[1]), sys.argv[2],
-                             int(sys.argv[4]) if len(sys.argv) > 4 else None, sys.argv[3])))
+                             int(sys.argv[6]) if len(sys.argv) > 6 else None, sys.argv[3],
+                             kernel=sys.argv[4], threads=int(sys.argv[5]))))

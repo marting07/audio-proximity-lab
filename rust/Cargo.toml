@@ -1,6 +1,6 @@
 [package]
 name = "audioprox-rust"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 rust-version = "1.88"
 publish = false
@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 pyo3 = "0.27"
 numpy = "0.27"
+rayon = "1.11"
 
 [profile.release]
 codegen-units = 1
