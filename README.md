@@ -121,6 +121,22 @@ En `engines`, `--batch-size` mayor que uno mide el tiempo por lote y las
 consultas por segundo. La opción independiente `--parallel` ejecuta los
 procesos de C++ y Rust simultáneamente.
 
+## Escalabilidad con 10 000 y 100 000 entradas
+
+El [estudio de escalabilidad](docs/escalabilidad.md) compara los nueve índices
+nativos de C++ y Rust. Usa 999 pistas reales y completa los catálogos con
+huellas sintéticas. Un segundo ensayo indexa ventanas reales de las mismas
+grabaciones en un único índice. Se publican tiempos de construcción, consultas
+por segundo, pico de memoria y coincidencia con el recorrido exhaustivo SIMD.
+
+Con los [ensayos de Shazam app](docs/motores.md#repetir-la-medición) ya preparados,
+puedes ejecutar una comparación parcial o el control de ventanas reales.
+
+```bash
+python examples/scale.py data/app-ses data/escala-ses --indexes linear vp cascade
+python examples/scale.py data/app-sfs data/ventanas-sfs --clips --sizes 10000 100000 --candidates 64
+```
+
 ## Dimensionalidad y búsqueda en dos etapas
 
 [Estudio de las 999 pistas](docs/cascada.md) · [Evaluación de una migración a Rust](docs/migracion-rust.md)
