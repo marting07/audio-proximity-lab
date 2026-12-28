@@ -57,7 +57,7 @@ ajenas al catálogo requiere calibrar un umbral con ejemplos negativos.
 
 ## Elegir C++ o Rust
 
-[Mediciones de latencia, memoria y aciertos en las 999 pistas](docs/motores.md)
+[Memoria compartida y latencia en 999 pistas](docs/memoria.md) · [Ensayo original con copia](docs/motores.md)
 
 C++ sigue siendo el motor predeterminado. Para habilitar Rust instala además
 la extensión PyO3 desde la raíz, con Rust 1.88 o posterior y Cargo en el PATH.
@@ -85,6 +85,14 @@ python -m unittest discover -s tests -v
   El valor predeterminado es el conjunto completo de consultas, incluso
   si el ensayo original midió una muestra. Usa `--queries` para limitarlo.
   `--parallel` ejecuta ambos procesos a la vez y puede alterar la latencia.
+- Desde la versión 0.5, Rust toma prestada la matriz privada de NumPy en
+  cada búsqueda. La conserva mediante una referencia fuerte de solo lectura.
+  Actualiza también la extensión con `python -m pip install ./rust`.
+  `index.backend.engine.shared_bytes` indica el tamaño de la matriz compartida.
+- Agrega `--include-copy` a `engines` para medir un tercer proceso con el
+  mismo Rust y una copia privada. Es una prueba secuencial. Con `--round 1`,
+  `--round 2` y `--round 3` se rota el orden de ejecución. Usa una salida por
+  ronda y reúne sus medianas con `python examples/memory_report.py dir1 dir2 dir3`.
 - Desde la versión 0.4, LAESA y permutaciones reciben las mismas referencias
   de NumPy en ambos motores. Las candidatas de `perm` pueden cambiar respecto
   a versiones que elegían esas referencias en C++.

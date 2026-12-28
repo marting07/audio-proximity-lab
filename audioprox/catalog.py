@@ -90,9 +90,9 @@ class Catalog:
         return cls(kind, dict(zip(names, sequences)))
 
     def index(self, width, backend=None, *, candidates=None, engine="cpp"):
-        if engine not in ("cpp", "rust"):
+        if engine not in ("cpp", "rust", "rust-copy"):
             raise ValueError(f"Unknown engine: {engine}")
-        if engine == "rust" and (self.kind == "peaks" or (backend or "linear") not in NATIVE):
+        if engine != "cpp" and (self.kind == "peaks" or (backend or "linear") not in NATIVE):
             raise ValueError("This index is external to both native engines")
         if candidates is not None and backend != "cascade":
             raise ValueError("Candidate count applies only to cascade")

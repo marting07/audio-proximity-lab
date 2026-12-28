@@ -1,6 +1,7 @@
 """End-to-end checks for the optional Rust package and paired replay."""
 
 from contextlib import redirect_stdout
+import gc
 from importlib.util import find_spec
 from io import StringIO
 import json
@@ -10,6 +11,7 @@ import tempfile
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+import weakref
 
 import numpy as np
 
@@ -18,6 +20,7 @@ from audioprox.compare import prepare
 from audioprox.engines import replay, verify
 from audioprox.indexes import NATIVE, native_module
 from examples.demo import generate
+from examples.memory_report import summarize
 from examples.minishazam import prepare_queries
 
 
@@ -107,7 +110,62 @@ class EngineParity(unittest.TestCase):
                             if method == "cascade":
                                 self.assertCountEqual(cpp.backend.candidate_ids,
                                                       rust.backend.candidate_ids)
+                            nbytes = (sum(len(x) for x in tracks.values() if len(x) >= width) * 24 * 8
+                                      if kind == "sfs" else
+                                      len(rust.owners) * ((width * query.shape[1] + 63) // 64) * 8)
+                            self.assertEqual(rust.backend.engine.shared_bytes, nbytes)
                             self.assertTrue(0 < rust.backend.evaluations <= len(rust.owners))
+
+    def test_numpy_buffer_lifetime_and_release(self):
+        rust = native_module("rust")
+        for constructor, dtype in ((rust.Binary, np.uint64), (rust.Euclidean, np.float64)):
+            with self.subTest(dtype=dtype):
+                matrix = np.array([[1], [2]], dtype=dtype)
+                matrix.setflags(write=False)
+                ref = weakref.ref(matrix)
+                ix = constructor(matrix, np.arange(2), "linear", 1, shared=True)
+                self.assertEqual(ix.shared_bytes, matrix.nbytes)
+                del matrix
+                gc.collect()
+                self.assertIsNotNone(ref())
+                query = np.array([2], dtype=dtype)
+                self.assertEqual(ix.search(query, 1)[0], [(0.0, 1)])
+                self.assertEqual(ix.verify(query, 1, [1])[0], [(0.0, 1)])
+                del ix
+                gc.collect()
+                self.assertIsNone(ref())
+
+    def test_shared_catalog_requires_read_only_aligned_c_array(self):
+        rust = native_module("rust")
+        matrix = np.array([[1], [2]], dtype=np.uint64)
+        owners = np.arange(2)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            rust.Binary(matrix, owners, "linear", 1, shared=True)
+        matrix.setflags(write=False)
+        ix = rust.Binary(matrix, owners, "linear", 1, shared=True)
+        with self.assertRaises(ValueError):
+            matrix[0] = 3
+        matrix.setflags(write=True)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            ix.search(np.zeros(1, dtype=np.uint64), 1)
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            ix.verify(np.zeros(1, dtype=np.uint64), 1, [1])
+        unaligned = np.ndarray((2, 1), np.uint64, bytearray(17), offset=1)
+        for bad in (unaligned, matrix[::-1]):
+            bad.setflags(write=False)
+            with self.assertRaisesRegex(ValueError, "aligned C"):
+                rust.Binary(bad, owners, "linear", 1, shared=True)
+
+    def test_index_isolated_from_source_tracks(self):
+        for kind in ("sfs", "ses"):
+            track = np.ones((20, 24), dtype=float if kind == "sfs" else bool)
+            cat = Catalog(kind, {"a": track})
+            query = track[:4].copy()
+            ix = cat.index(4, "cascade", engine="rust")
+            self.assertTrue(track.flags.writeable)
+            track[:] = 0
+            del cat, track
+            self.assertEqual(ix.search(query)[0].distance, 0.0)
 
     def test_rejects_invalid_layout_and_owns_copy(self):
         rust = native_module("rust")
@@ -115,6 +173,7 @@ class EngineParity(unittest.TestCase):
         with self.assertRaises(ValueError):
             rust.Binary(x, np.array([1, 1]), "linear", 1)
         index = rust.Binary(x, np.array([0, 1]), "linear", 1)
+        self.assertEqual(index.shared_bytes, 0)
         x[:] = 0
         self.assertEqual(index.search(x[0], 1)[0], [(1.0, 0)])
         with self.assertRaises(ValueError):
@@ -129,9 +188,20 @@ class EngineParity(unittest.TestCase):
             trial = root / "trial"
             prepare(root / "tracks", trial, limit=6)
             with redirect_stdout(StringIO()):
-                results = replay(trial, root / "out", ["cascade"], [5], 4)
+                results = replay(trial, root / "out", ["cascade"], [5], 4,
+                                 include_copy=True, round_number=2)
             self.assertTrue(results["complete"])
+            self.assertEqual(results["round_number"], 2)
+            with self.assertRaises(ValueError):
+                replay(trial, root / "bad", ["linear"], parallel=True, include_copy=True)
             report = (root / "out" / "engines.md").read_text()
+            aggregate = summarize([root / "out"])
+            self.assertIn("cascade-5 | Rust compartido", aggregate)
+            self.assertIn("linear | Rust con copia", aggregate)
+            self.assertEqual({line.count("|") for line in aggregate.splitlines()
+                              if line.startswith("|")}, {11})
+            with self.assertRaisesRegex(ValueError, "Repeated round"):
+                summarize([root / "out", root / "out"])
             self.assertIn("cascade-5 | Rust", report)
             self.assertIn("linear | C++", report)
             self.assertNotIn(".wav", report)
@@ -139,7 +209,9 @@ class EngineParity(unittest.TestCase):
             self.assertEqual(len(results["methods"]), 2)
             for row in results["methods"]:
                 self.assertEqual(row["max_distance_error"], 0)
-                for key in ("cpp", "rust"):
+                self.assertGreater(row["rust"]["shared_bytes"], 0)
+                self.assertEqual(row["rust-copy"]["shared_bytes"], 0)
+                for key in ("cpp", "rust", "rust-copy"):
                     self.assertGreater(row[key]["peak_mib"], 0)
                     self.assertEqual(row[key]["queries_per_case"], 4)
                     self.assertEqual(row[key]["index"], row["cpp"]["index"])

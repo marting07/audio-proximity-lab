@@ -1,5 +1,8 @@
 # C++ y Rust en 999 pistas de Shazam app
 
+> Esta medición corresponde a la versión 0.4 con una copia del catálogo en Rust.
+> Consulta el [nuevo ensayo con memoria compartida](memoria.md) para la versión 0.5.
+
 **Rust redujo la mediana de búsqueda lineal un 41 % en SES y un 18 % en SFS**
 en los 999 recortes limpios. El pico residente del proceso subió 11,1 y
 28,9 MiB, respectivamente. Los dos motores coincidieron en las cinco pistas,

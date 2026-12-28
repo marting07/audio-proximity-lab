@@ -1,5 +1,5 @@
 //! Shared storage and metrics for both the exhaustive and indexed paths.
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
 pub trait Metric: Copy {
     type Code: Copy;
@@ -84,16 +84,17 @@ impl Metric for f64 {
 pub type Hit = (f64, usize);
 pub type Results = (Vec<Hit>, usize);
 
-pub struct Corpus<T> {
-    samples: Vec<T>,
+/// Independent of the sample buffer, so the index can outlive a NumPy borrow.
+pub struct Layout {
+    sample_count: usize,
     pub owners: Vec<u32>,
     starts: Vec<usize>,
     pub dim: usize,
     stride: usize,
 }
 
-impl<T: Metric> Corpus<T> {
-    pub fn new(
+impl Layout {
+    pub fn new<T: Metric>(
         samples: &[T],
         stride: usize,
         labels: &[i64],
@@ -124,12 +125,15 @@ impl<T: Metric> Corpus<T> {
         }
         starts.push(labels.len());
         Ok(Self {
-            samples: samples.to_vec(),
+            sample_count: samples.len(),
             owners,
             starts,
             dim,
             stride,
         })
+    }
+    pub fn bytes<T>(&self) -> usize {
+        self.sample_count * std::mem::size_of::<T>()
     }
     pub fn tracks(&self) -> usize {
         self.starts.len() - 1
@@ -140,12 +144,7 @@ impl<T: Metric> Corpus<T> {
     fn range(&self, track: usize) -> Range<usize> {
         self.starts[track]..self.starts[track + 1]
     }
-    #[inline]
-    pub fn row(&self, id: usize) -> &[T] {
-        let start = id * self.stride + self.owners[id] as usize * (self.dim - self.stride);
-        &self.samples[start..start + self.dim]
-    }
-    pub fn shortlist(
+    pub fn shortlist<T: Metric>(
         &self,
         codes: &[T::Code],
         q: &[T::Code],
@@ -172,6 +171,35 @@ impl<T: Metric> Corpus<T> {
         Ok(scores.into_iter().map(|(_, t)| t).collect())
     }
 
+    pub fn view<'a, T>(&'a self, samples: &'a [T]) -> Result<Corpus<'a, T>, &'static str> {
+        if samples.len() != self.sample_count {
+            return Err("Catalog buffer size changed");
+        }
+        Ok(Corpus {
+            layout: self,
+            samples,
+        })
+    }
+}
+
+pub struct Corpus<'a, T> {
+    layout: &'a Layout,
+    samples: &'a [T],
+}
+
+impl<T> Deref for Corpus<'_, T> {
+    type Target = Layout;
+    fn deref(&self) -> &Layout {
+        self.layout
+    }
+}
+
+impl<T: Metric> Corpus<'_, T> {
+    #[inline]
+    pub fn row(&self, id: usize) -> &[T] {
+        let start = id * self.stride + self.owners[id] as usize * (self.dim - self.stride);
+        &self.samples[start..start + self.dim]
+    }
     // Reuse overlapping frames. A track contributes exactly one local minimum.
     pub fn scan(&self, q: &[T], k: usize, tracks: impl Iterator<Item = usize>) -> Results {
         let mut top = Top::new(self, k);
@@ -195,14 +223,14 @@ impl<T: Metric> Corpus<T> {
 
 /// Sorted list of the k best distinct tracks. Resolve ties by global row.
 pub struct Top<'a, T> {
-    pub db: &'a Corpus<T>,
+    pub db: &'a Corpus<'a, T>,
     hits: Vec<Hit>,
     k: usize,
     count: usize,
 }
 
 impl<'a, T: Metric> Top<'a, T> {
-    pub fn new(db: &'a Corpus<T>, k: usize) -> Self {
+    pub fn new(db: &'a Corpus<'a, T>, k: usize) -> Self {
         Self {
             db,
             k,

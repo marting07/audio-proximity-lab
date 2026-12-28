@@ -77,6 +77,8 @@ def worker(folder, engine, key, count):
                   ready_mib=round(ready, 2), peak_mib=round(peak, 2),
                   p50_ms=round(float(np.median(ms)), 5),
                   p95_ms=round(float(np.percentile(ms, 95)), 5))
+    if engine != "cpp":
+        result["shared_bytes"] = index.backend.engine.shared_bytes
     for c, case in enumerate(CASES):
         found = ranks[c] == ids[:, None]
         result[case] = dict(top1=int(found[:, 0].sum()), top5=int(found.any(axis=1).sum()),
@@ -103,6 +105,9 @@ def report(summary):
     state = "completa" if summary["complete"] else "parcial"
     source = "MiniShazam" if summary.get("query_source") == "minishazam" else "laboratorio"
     rows = summary["methods"]
+    labels = [("cpp", "C++"), ("rust", "Rust")]
+    if "rust-copy" in rows[0]:
+        labels.append(("rust-copy", "Rust con copia"))
     count = rows[0]["cpp"]["queries_per_case"]
     error = max(pair["max_distance_error"] for pair in rows)
     lines = [
@@ -117,7 +122,7 @@ def report(summary):
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for pair in rows:
-        for engine, name in (("cpp", "C++"), ("rust", "Rust")):
+        for engine, name in labels:
             row = pair[engine]
             clean, noisy = row["clean"], row["noisy"]
             lines.append(
@@ -136,17 +141,25 @@ def report(summary):
         "|---|---|---:|---:|---:|---:|",
     ])
     for pair in rows:
-        for engine, name in (("cpp", "C++"), ("rust", "Rust")):
+        for engine, name in labels:
             row = pair[engine]
             clean, noisy = row["clean"], row["noisy"]
             lines.append(
                 f'| {row["index"]} | {name} | {clean["p50_ms"]:.3f} | {clean["p95_ms"]:.3f} | '
                 f'{noisy["p50_ms"]:.3f} | {noisy["p95_ms"]:.3f} |'
             )
+    if "shared_bytes" in rows[0]["rust"]:
+        shared = rows[0]["rust"]["shared_bytes"]
+        lines.extend(["", f"Rust comparte {shared} bytes por índice con NumPy ({shared / MIB:.2f} MiB)."])
     return "\n".join(lines) + "\n"
 
 
-def replay(folder, out, methods, budgets=None, count=None, *, parallel=False):
+def replay(folder, out, methods, budgets=None, count=None, *, parallel=False, include_copy=False,
+           round_number=1):
+    if round_number < 1:
+        raise ValueError("Round number must be positive")
+    if include_copy and parallel:
+        raise ValueError("Run the copy control sequentially")
     if not set(methods) <= set(NATIVE):
         raise ValueError("Select only indexes implemented by the native engines")
     keys = trial_keys(methods, budgets)
@@ -169,21 +182,29 @@ def replay(folder, out, methods, budgets=None, count=None, *, parallel=False):
                    key, str(count or 0), str(dest)]
             return json.loads(subprocess.check_output(cmd, text=True, env=env))
 
-        order = ("cpp", "rust") if pos % 2 == 0 else ("rust", "cpp")
+        engines = ("cpp", "rust", "rust-copy") if include_copy else ("cpp", "rust")
+        shift = (pos + round_number - 1) % len(engines)
+        order = engines[shift:] + engines[:shift]
         with ThreadPoolExecutor(max_workers=2 if parallel else 1) as pool:
-            pair = list(pool.map(execute, order))
-        for record in pair:
+            records = list(pool.map(execute, order))
+        for record in records:
             rows[record["engine"]] = record
             print(json.dumps(record), flush=True)
         with (np.load(out / f"{key}-cpp.npz") as cpp,
               np.load(out / f"{key}-rust.npz") as rust):
             rows["max_distance_error"] = verify(cpp, rust, tolerance=tolerance)
+            if include_copy:
+                with np.load(out / f"{key}-rust-copy.npz") as control:
+                    verify(rust, control, tolerance=0)
+                    if rows["rust-copy"]["shared_bytes"] != 0:
+                        raise RuntimeError("Expected a private Rust snapshot")
             if key in EXACT and key != "linear":
                 with np.load(out / "linear-cpp.npz") as ref:
                     verify(ref, cpp, tolerance=tolerance)
                     verify(ref, rust, tolerance=tolerance)
         results.append(rows)
-        summary = dict(parallel=parallel, query_source=meta.get("query_source", "lab"),
+        summary = dict(parallel=parallel, include_copy=include_copy, round_number=round_number,
+                       query_source=meta.get("query_source", "lab"),
                        fingerprint=meta["fingerprint"], tracks=meta["tracks"],
                        windows=meta["windows"], seed=meta["seed"], seconds=meta["seconds"],
                        snr_db=meta["snr_db"], methods=results, complete=len(results) == len(keys))

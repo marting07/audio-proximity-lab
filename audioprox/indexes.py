@@ -13,11 +13,13 @@ def native_module(engine):
     if engine == "cpp":
         from . import _native
         return _native
-    if engine == "rust":
+    if engine in ("rust", "rust-copy"):
         try:
             import audioprox_rust
         except ImportError as exc:
             raise ValueError("Rust extension unavailable. Run python -m pip install ./rust") from exc
+        if not hasattr(audioprox_rust.Binary, "shared_bytes"):
+            raise ValueError("Update Rust extension with python -m pip install ./rust")
         return audioprox_rust
     raise ValueError(f"Unknown engine: {engine}")
 
@@ -41,10 +43,20 @@ class MetricIndex:
             count = min(len(owners), 16 if method == "laesa" else 32)
             args = [np.random.default_rng(42).choice(len(owners), count, replace=False).tolist()]
         self.binary = metric == "hamming"
-        if self.binary:
-            self.engine = native.Binary(packed(vectors), owners, method, 1, *args)
-        else:
-            self.engine = native.Euclidean(vectors.frames, owners, method, vectors.width, *args)
+        matrix = packed(vectors) if self.binary else vectors.frames
+        constructor = native.Binary if self.binary else native.Euclidean
+        width = 1 if self.binary else vectors.width
+        options = {}
+        if engine == "rust":
+            # Both arrays are private products of packing/concatenation. Freeze
+            # the uint8 backing store as well as its uint64 view for Hamming.
+            if self.binary:
+                matrix.base.setflags(write=False)
+            matrix.setflags(write=False)
+            options["shared"] = True
+        self.engine = constructor(matrix, owners, method, width, *args, **options)
+        if engine == "rust" and self.engine.shared_bytes != matrix.nbytes:
+            raise RuntimeError("Rust failed to share the full NumPy catalog")
 
     def search(self, q, k):
         hits, self.evaluations = self.engine.search(packed(q) if self.binary else q, k)

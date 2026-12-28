@@ -66,6 +66,10 @@ def main():
     engines.add_argument("--output", type=Path, required=True, help="New results directory")
     engines.add_argument("--indexes", choices=NATIVE, nargs="+", default=["linear", "cascade"])
     engines.add_argument("--budgets", type=positive, nargs="+")
+    engines.add_argument("--round", type=positive, default=1,
+                         help="Rotate engine order between repeated measurements (starts at 1)")
+    engines.add_argument("--include-copy", action="store_true",
+                         help="Also measure Rust with an owned catalog, sequential runs only")
     engines.add_argument("--parallel", action="store_true", help="Run both engines at once, with shared load")
     engines.add_argument("--queries", type=positive, help="Seeded subset, default all")
 
@@ -85,7 +89,8 @@ def main():
         if getattr(args, "engine", None) == "rust":
             native_module("rust")
         if args.command == "engines":
-            replay(args.folder, args.output, args.indexes, args.budgets, args.queries, parallel=args.parallel)
+            replay(args.folder, args.output, args.indexes, args.budgets, args.queries,
+                   parallel=args.parallel, include_copy=args.include_copy, round_number=args.round)
         elif args.command == "build":
             catalog = Catalog.build(args.folder, args.fingerprint)
             catalog.save(args.catalog)
