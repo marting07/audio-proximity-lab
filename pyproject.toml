@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "audio-proximity-lab"
+version = "0.1.0"
+description = "Compare audio fingerprints and proximity indexes on local recordings"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2,<3", "scipy>=1.14,<2"]
+
+[project.scripts]
+audioprox = "audioprox.cli:main"
+
+[tool.setuptools]
+packages = ["audioprox"]
