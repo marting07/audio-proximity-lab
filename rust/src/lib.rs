@@ -2,6 +2,7 @@
 //! A fresh read guard bounds every access to the duration of the native call.
 mod ann;
 mod execution;
+mod mapped;
 mod metric;
 #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
 mod neon;
@@ -275,6 +276,10 @@ expose!(Euclidean, f64, u8);
 
 #[pymodule]
 fn audioprox_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(ann::mapped_build, module)?)?;
+    module.add_function(wrap_pyfunction!(mapped::mapped_select, module)?)?;
+    module.add_function(wrap_pyfunction!(mapped::mapped_ses, module)?)?;
+    module.add_function(wrap_pyfunction!(mapped::mapped_sfs, module)?)?;
     module.add_class::<ann::Router>()?;
     module.add_class::<Binary>()?;
     module.add_class::<Euclidean>()?;

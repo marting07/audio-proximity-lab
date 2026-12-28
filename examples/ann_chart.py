@@ -2,7 +2,7 @@
 from html import escape
 
 
-def chart(runs, methods, size):
+def chart(runs, methods, size, *, global_index=False):
     first = runs[size, "linear", "cpp"]
     heading = f'{first["kind"].upper()} · {size:,} entradas'.replace(",", " ")
     blue, orange, dark, muted = "#17638a", "#bd4b1e", "#122b40", "#485e70"
@@ -38,7 +38,7 @@ def chart(runs, methods, size):
         if i % 2 == 0:
             svg.append(f'<rect y="{y-26}" width="1060" height="54" fill="#f1f6fa"/>')
         key = method.removesuffix(f'-{a["candidates"]}')
-        name = {"hnsw-native": "HNSW", "linear": "SIMD lineal", "segments": "Segmentos",
+        name = {"hnsw-native": "HNSW", "hnsw": "HNSW", "linear": "SIMD lineal", "segments": "Segmentos",
                 "ivfpq": "IVF-PQ"}[key]
         if a["candidates"]:
             name += f' · {a["candidates"]}'
@@ -52,6 +52,7 @@ def chart(runs, methods, size):
             label(455, y+dy+5, f'{row["qps"]:.2f}', color, 700, align="end")
             bar(805, y+dy-5, 165*row["peak_mib"]/mmax, color)
             label(1039, y+dy+5, f'{row["peak_mib"]:.1f}', color, 700, align="end")
-    label(20, height-13, "El número junto al método indica candidatas por partición. "
+    unit = "globales" if global_index else "por partición"
+    label(20, height-13, f"El número junto al método indica candidatas {unit}. "
           "Las barras de velocidad y memoria parten de cero y usan el máximo de su columna.", muted, font=14)
     return "\n".join([*svg, "</g></svg>", ""])

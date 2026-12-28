@@ -121,6 +121,30 @@ En `engines`, `--batch-size` mayor que uno mide el tiempo por lote y las
 consultas por segundo. La opción independiente `--parallel` ejecuta los
 procesos de C++ y Rust simultáneamente.
 
+## Índices globales persistentes con mmap
+
+El [estudio global de 100 000 y un millón de pistas](docs/global.md)
+compara HNSW e IVF-PQ con el recorrido exhaustivo SIMD. Los motores nativos
+leen los mismos archivos mapeados por NumPy. El índice se construye una vez
+y se puede consultar desde otro proceso o desde el otro lenguaje.
+
+Después de la primera búsqueda, con la extensión de Rust instalada, prueba
+la apertura cruzada del catálogo de demostración.
+
+```bash
+audioprox map-build data/ses.npz data/mapped --engine cpp
+audioprox map-search data/mapped data/demo/query.wav --index hnsw --engine rust --built-by cpp --candidates 6
+audioprox map-search data/mapped data/demo/query.wav --index ivfpq --engine cpp --candidates 6
+audioprox map-search data/mapped data/demo/query.wav --index linear --engine rust
+```
+
+`map-build` requiere una carpeta nueva y huellas SES o SFS de igual longitud.
+`map-search` acepta recortes de cinco segundos. Su opción `--index hnsw`
+elige el grafo global nativo. El comando original `search` mantiene sus
+opciones previas. El presupuesto se aplica a todo el catálogo, con un mínimo
+de k candidatas cuando hay suficientes pistas. Al consultar con el mismo
+motor que construyó el índice se puede omitir `--built-by`.
+
 ## Búsqueda aproximada en 100 000 y un millón de entradas
 
 El [estudio con un millón de entradas](docs/ann.md) compara HNSW, IVF-PQ y

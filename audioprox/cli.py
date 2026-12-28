@@ -37,6 +37,20 @@ def main():
     search.add_argument("--candidates", type=positive, help="Track budget for cascade or native ANN (default 64)")
     search.add_argument("-k", type=positive, default=5)
 
+    mapped = commands.add_parser("map-build", help="Persist global SES/SFS indexes for five-second queries")
+    mapped.add_argument("catalog", type=Path)
+    mapped.add_argument("output", type=Path)
+    mapped.add_argument("--engine", choices=("cpp", "rust"), default="cpp")
+    lookup = commands.add_parser("map-search", help="Reopen a mapped catalog for a five-second WAV")
+    lookup.add_argument("folder", type=Path)
+    lookup.add_argument("query", type=Path)
+    lookup.add_argument("--engine", choices=("cpp", "rust"), default="cpp")
+    lookup.add_argument("--built-by", choices=("cpp", "rust"))
+    lookup.add_argument("--index", choices=("linear", "hnsw", "ivfpq"), default="linear")
+    lookup.add_argument("--threads", type=positive, default=8)
+    lookup.add_argument("--candidates", type=positive, default=512)
+    lookup.add_argument("-k", type=positive, default=5)
+
     bench = commands.add_parser("benchmark", help="Compare indexes on seeded random crops")
     bench.add_argument("folder", type=Path)
     bench.add_argument("--limit", type=positive, default=25)
@@ -96,7 +110,16 @@ def main():
             raise ValueError("Expected 1 to 64 threads")
         if getattr(args, "engine", None) == "rust":
             native_module("rust")
-        if args.command == "engines":
+        if args.command == "map-build":
+            from .persistent import from_catalog
+            from_catalog(args.catalog, args.output, args.engine)
+            print(json.dumps({"folder": str(args.output), "built_by": args.engine}))
+        elif args.command == "map-search":
+            from .persistent import search_wav
+            hits = search_wav(args.folder, args.query, args.index, args.engine, args.built_by,
+                              args.candidates, args.k, args.threads)
+            print(json.dumps(hits, indent=2, ensure_ascii=False))
+        elif args.command == "engines":
             replay(args.folder, args.output, args.indexes, args.budgets, args.queries,
                    parallel=args.parallel, include_copy=args.include_copy, round_number=args.round,
                    kernel=args.kernel, threads=args.threads, batch_size=args.batch_size)

@@ -51,13 +51,13 @@ struct Hnsw {
             if (node == best.second) return node;
         }
     }
-    Scores beam(const Code& q, int start, int l, int ef) const {
+    Scores beam(const Code& q, int start, int l, int ef, vector<uint32_t>& seen, uint32_t stamp) const {
         std::priority_queue<Score, Scores, std::greater<Score>> todo;
         std::priority_queue<Score> best;
-        vector<uint8_t> seen(graph.size());
+
         auto add = [&](int id) {
-            if (seen[id]) return;
-            seen[id] = 1;
+            if (seen[id] == stamp) return;
+            seen[id] = stamp;
             Score s{squared(q, points[id]), id};
             if (int(best.size()) < ef || s < best.top()) {
                 best.push(s);
@@ -85,6 +85,8 @@ struct Hnsw {
         base = offset;
         points.assign(data+offset, data+offset+n);
         graph.reserve(n);
+        vector<uint32_t> seen(n);
+        uint32_t stamp = 0;
         for (int i = 0; i < n; ++i) {
             int h = level(base+i);
             Links links(h+1);
@@ -92,7 +94,9 @@ struct Hnsw {
             int p = entry;
             for (int l = highest; l > h; --l) p = descend(points[i], p, l);
             for (int l = std::min(highest, h); l >= 0; --l) {
-                auto near = beam(points[i], p, l, 24);
+                // Reuse visitation marks instead of clearing O(n) bytes per insertion.
+                if (++stamp == 0) { std::fill(seen.begin(), seen.end(), 0); ++stamp; }
+                auto near = beam(points[i], p, l, 24, seen, stamp);
                 p = near.front().second;
                 for (size_t k = 0; k < std::min<size_t>(8, near.size()); ++k) {
                     int v = near[k].second;
@@ -115,7 +119,8 @@ struct Hnsw {
     Scores search(const Code& q, int ef) const {
         int p = entry;
         for (int l = int(graph[p].size())-1; l > 0; --l) p = descend(q, p, l);
-        return beam(q, p, 0, ef);
+        vector<uint32_t> seen(graph.size());
+        return beam(q, p, 0, ef, seen, 1);
     }
 };
 
@@ -161,11 +166,11 @@ struct IvfPq {
         for (int j = 0; j < 4; ++j) r[j] = x[4*part+j]-c[4*part+j];
         return r;
     }
-    void build(const Code* data, int n) {
-        size_t m = std::min(1024,n);
+    void build(const Code* data, int n, int cells = 32) {
+        size_t m = std::min(32*cells,n);
         vector<V<24>> sample(m);
         for (size_t i = 0; i < m; ++i) sample[i] = widen(data[i*n/m]);
-        coarse = train(sample,32);
+        coarse = train(sample,cells);
         lists.resize(coarse.size());
         std::array<vector<V<4>>,6> parts;
         for (auto& x : sample) {

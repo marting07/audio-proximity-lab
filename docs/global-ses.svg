@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="742" height="446.6" viewBox="0 0 1060 638" role="img" aria-labelledby="title desc">
+<title id="title">SES · 1 000 000 entradas</title>
+<desc id="desc">Rendimiento por lote y pico de memoria por motor. Ambos coinciden en la precisión. Véanse los valores en las tablas.</desc>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<g font-family="Arial, sans-serif" font-size="16">
+<text x="20" y="35" text-anchor="start" font-weight="700" font-size="24" fill="#122b40">SES · 1 000 000 entradas</text>
+<rect x="815" y="23" width="22.00" height="10" rx="2" fill="#17638a"/>
+<text x="845" y="35" text-anchor="start" font-weight="700" font-size="16" fill="#17638a">C++</text>
+<rect x="925" y="23" width="22.00" height="10" rx="2" fill="#bd4b1e"/>
+<text x="955" y="35" text-anchor="start" font-weight="700" font-size="16" fill="#bd4b1e">Rust</text>
+<text x="20" y="75" text-anchor="start" font-weight="700" font-size="16" fill="#485e70">Método</text>
+<text x="207" y="75" text-anchor="start" font-weight="700" font-size="16" fill="#485e70">Consultas/s</text>
+<text x="486" y="75" text-anchor="start" font-weight="700" font-size="16" fill="#485e70">Top 1</text>
+<text x="597" y="75" text-anchor="start" font-weight="700" font-size="16" fill="#485e70">Recall@5</text>
+<text x="805" y="75" text-anchor="start" font-weight="700" font-size="16" fill="#485e70">Pico RSS (MiB)</text>
+<rect y="85" width="1060" height="54" fill="#f1f6fa"/>
+<text x="20" y="117" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">SIMD lineal</text>
+<text x="510" y="117" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">30 / 32</text>
+<rect x="597" y="106" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="106" width="110.00" height="10" rx="2" fill="#247765"/>
+<text x="774" y="117" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">100.0%</text>
+<rect x="207" y="96" width="2.80" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="106" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">35.37</text>
+<rect x="805" y="96" width="69.77" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="106" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">549.2</text>
+<rect x="207" y="117" width="2.82" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="127" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">35.59</text>
+<rect x="805" y="117" width="69.81" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="127" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">549.5</text>
+<text x="20" y="173" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">HNSW · 64</text>
+<text x="510" y="173" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">2 / 32</text>
+<rect x="597" y="162" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="162" width="1.38" height="10" rx="2" fill="#247765"/>
+<text x="774" y="173" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">1.2%</text>
+<rect x="207" y="152" width="89.27" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="162" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">1125.59</text>
+<rect x="805" y="152" width="92.27" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="162" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">726.3</text>
+<rect x="207" y="173" width="177.00" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="183" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">2231.70</text>
+<rect x="805" y="173" width="92.64" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="183" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">729.2</text>
+<rect y="197" width="1060" height="54" fill="#f1f6fa"/>
+<text x="20" y="229" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">IVF-PQ · 64</text>
+<text x="510" y="229" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">2 / 32</text>
+<rect x="597" y="218" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="218" width="2.06" height="10" rx="2" fill="#247765"/>
+<text x="774" y="229" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">1.9%</text>
+<rect x="207" y="208" width="42.47" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="218" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">535.48</text>
+<rect x="805" y="208" width="22.72" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="218" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">178.8</text>
+<rect x="207" y="229" width="54.04" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="239" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">681.35</text>
+<rect x="805" y="229" width="22.81" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="239" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">179.5</text>
+<text x="20" y="285" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">HNSW · 512</text>
+<text x="510" y="285" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">2 / 32</text>
+<rect x="597" y="274" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="274" width="1.38" height="10" rx="2" fill="#247765"/>
+<text x="774" y="285" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">1.2%</text>
+<rect x="207" y="264" width="77.83" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="274" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">981.32</text>
+<rect x="805" y="264" width="112.75" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="274" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">887.5</text>
+<rect x="207" y="285" width="141.65" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="295" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">1785.97</text>
+<rect x="805" y="285" width="113.09" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="295" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">890.2</text>
+<rect y="309" width="1060" height="54" fill="#f1f6fa"/>
+<text x="20" y="341" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">IVF-PQ · 512</text>
+<text x="510" y="341" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">3 / 32</text>
+<rect x="597" y="330" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="330" width="2.75" height="10" rx="2" fill="#247765"/>
+<text x="774" y="341" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">2.5%</text>
+<rect x="207" y="320" width="34.89" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="330" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">439.96</text>
+<rect x="805" y="320" width="43.31" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="330" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">340.9</text>
+<rect x="207" y="341" width="43.67" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="351" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">550.67</text>
+<rect x="805" y="341" width="43.89" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="351" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">345.5</text>
+<text x="20" y="397" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">HNSW · 4096</text>
+<text x="510" y="397" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">4 / 32</text>
+<rect x="597" y="386" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="386" width="5.50" height="10" rx="2" fill="#247765"/>
+<text x="774" y="397" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">5.0%</text>
+<rect x="207" y="376" width="17.12" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="386" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">215.87</text>
+<rect x="805" y="376" width="153.61" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="386" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">1209.2</text>
+<rect x="207" y="397" width="21.97" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="407" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">276.95</text>
+<rect x="805" y="397" width="154.55" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="407" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">1216.6</text>
+<rect y="421" width="1060" height="54" fill="#f1f6fa"/>
+<text x="20" y="453" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">IVF-PQ · 4096</text>
+<text x="510" y="453" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">8 / 32</text>
+<rect x="597" y="442" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="442" width="11.69" height="10" rx="2" fill="#247765"/>
+<text x="774" y="453" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">10.6%</text>
+<rect x="207" y="432" width="15.35" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="442" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">193.55</text>
+<rect x="805" y="432" width="78.26" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="442" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">616.0</text>
+<rect x="207" y="453" width="18.73" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="463" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">236.10</text>
+<rect x="805" y="453" width="82.69" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="463" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">650.9</text>
+<text x="20" y="509" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">HNSW · 12800</text>
+<text x="510" y="509" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">5 / 32</text>
+<rect x="597" y="498" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="498" width="10.31" height="10" rx="2" fill="#247765"/>
+<text x="774" y="509" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">9.4%</text>
+<rect x="207" y="488" width="5.58" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="498" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">70.31</text>
+<rect x="805" y="488" width="161.53" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="498" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">1271.5</text>
+<rect x="207" y="509" width="7.28" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="519" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">91.75</text>
+<rect x="805" y="509" width="165.00" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="519" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">1298.8</text>
+<rect y="533" width="1060" height="54" fill="#f1f6fa"/>
+<text x="20" y="565" text-anchor="start" font-weight="700" font-size="16" fill="#122b40">IVF-PQ · 12800</text>
+<text x="510" y="565" text-anchor="middle" font-weight="400" font-size="16" fill="#122b40">9 / 32</text>
+<rect x="597" y="554" width="110.00" height="10" rx="2" fill="#dde6eb"/>
+<rect x="597" y="554" width="14.44" height="10" rx="2" fill="#247765"/>
+<text x="774" y="565" text-anchor="end" font-weight="400" font-size="16" fill="#122b40">13.1%</text>
+<rect x="207" y="544" width="7.02" height="10" rx="2" fill="#17638a"/>
+<text x="455" y="554" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">88.47</text>
+<rect x="805" y="544" width="85.31" height="10" rx="2" fill="#17638a"/>
+<text x="1039" y="554" text-anchor="end" font-weight="700" font-size="16" fill="#17638a">671.6</text>
+<rect x="207" y="565" width="8.31" height="10" rx="2" fill="#bd4b1e"/>
+<text x="455" y="575" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">104.78</text>
+<rect x="805" y="565" width="95.06" height="10" rx="2" fill="#bd4b1e"/>
+<text x="1039" y="575" text-anchor="end" font-weight="700" font-size="16" fill="#bd4b1e">748.3</text>
+<text x="20" y="625" text-anchor="start" font-weight="400" font-size="14" fill="#485e70">El número junto al método indica candidatas globales. Las barras de velocidad y memoria parten de cero y usan el máximo de su columna.</text>
+</g></svg>

@@ -37,16 +37,23 @@ impl Hnsw {
         }
     }
 
-    fn beam(&self, q: &Code, start: usize, l: usize, ef: usize) -> Vec<Score> {
-        let mut seen = vec![false; self.graph.len()];
+    fn beam(
+        &self,
+        q: &Code,
+        start: usize,
+        l: usize,
+        ef: usize,
+        seen: &mut [u32],
+        stamp: u32,
+    ) -> Vec<Score> {
         let mut todo = BinaryHeap::new();
         let mut best = BinaryHeap::new();
         let mut add =
             |id: usize, todo: &mut BinaryHeap<Reverse<Score>>, best: &mut BinaryHeap<Score>| {
-                if seen[id] {
+                if seen[id] == stamp {
                     return;
                 }
-                seen[id] = true;
+                seen[id] = stamp;
                 let s = (squared(q, &self.points[id]), id);
                 if best.len() < ef || s < *best.peek().unwrap() {
                     best.push(s);
@@ -83,6 +90,9 @@ impl Hnsw {
             graph: Vec::with_capacity(data.len()),
             entry: 0,
         };
+        // Reuse visitation marks across all graph insertions.
+        let mut seen = vec![0; data.len()];
+        let mut stamp = 0u32;
         for (i, q) in data.iter().enumerate() {
             let z = ((base + i + 1) as u32).wrapping_mul(0x9e3779b9);
             let h = (((z ^ (z >> 16)).trailing_zeros() / 3) as usize).min(8);
@@ -93,7 +103,12 @@ impl Hnsw {
                 p = g.descend(q, p, l);
             }
             for l in (0..levels.min(h + 1)).rev() {
-                let near = g.beam(q, p, l, 24);
+                stamp = stamp.wrapping_add(1);
+                if stamp == 0 {
+                    seen.fill(0);
+                    stamp = 1;
+                }
+                let near = g.beam(q, p, l, 24, &mut seen, stamp);
                 p = near[0].1;
                 for &(_, v) in near.iter().take(8) {
                     links[l].push(v);
@@ -123,7 +138,7 @@ impl Hnsw {
         for l in (1..self.graph[p].len()).rev() {
             p = self.descend(q, p, l);
         }
-        self.beam(q, p, 0, ef)
+        self.beam(q, p, 0, ef, &mut vec![0; self.graph.len()], 1)
     }
 }
 
@@ -170,11 +185,14 @@ struct IvfPq {
 
 impl IvfPq {
     fn build(data: &[Code]) -> Self {
-        let n = data.len().min(1024);
+        Self::with_cells(data, 32)
+    }
+    fn with_cells(data: &[Code], cells: usize) -> Self {
+        let n = data.len().min(32 * cells);
         let sample: Vec<_> = (0..n)
             .map(|i| data[i * data.len() / n].map(i32::from))
             .collect();
-        let coarse = train(&sample, 32);
+        let coarse = train(&sample, cells);
         let cells: Vec<_> = sample.iter().map(|x| nearest(x, &coarse)).collect();
         let books = std::array::from_fn(|j| {
             let rows: Vec<_> = sample
@@ -325,6 +343,66 @@ impl Router {
         }
         ids
     }
+}
+
+// Identical int32 layout in native/mapped.hpp. All offsets count words.
+#[pyo3::pyfunction]
+pub fn mapped_build<'py>(
+    py: pyo3::Python<'py>,
+    codes: numpy::PyReadonlyArray2<'py, u8>,
+    method: &str,
+) -> pyo3::PyResult<pyo3::Bound<'py, numpy::PyArray1<i32>>> {
+    use numpy::{IntoPyArray, PyUntypedArrayMethods};
+    use pyo3::exceptions::PyValueError;
+    let n = codes.shape()[0];
+    if !(1..=20_000_000).contains(&n) || codes.shape()[1] != 24 || !codes.is_c_contiguous() {
+        return Err(PyValueError::new_err("Invalid descriptors"));
+    }
+    let data = codes.as_slice()?.as_chunks::<24>().0;
+    let mut w = Vec::new();
+    match method {
+        "hnsw" => {
+            let h = Hnsw::build(data, 0);
+            w.reserve(19 * n + 2);
+            w.resize(n + 2, 0);
+            w[0] = h.entry as i32;
+            for (i, node) in h.graph.iter().enumerate() {
+                w[i + 1] = w.len() as i32;
+                for (l, links) in node.iter().enumerate() {
+                    let end = w.len() + if l == 0 { 16 } else { 8 };
+                    w.extend(links.iter().map(|&v| v as i32));
+                    w.resize(end, -1);
+                }
+            }
+            w[n + 1] = w.len() as i32;
+        }
+        "ivfpq" => {
+            let pq = IvfPq::with_cells(data, 128);
+            w.reserve(2 * n + 4096);
+            w.push(pq.coarse.len() as i32);
+            w.push(pq.books[0].len() as i32);
+            w.extend_from_slice(pq.coarse.as_flattened());
+            for book in pq.books {
+                w.extend_from_slice(book.as_flattened());
+            }
+            let offsets = w.len();
+            w.resize(offsets + pq.lists.len() + 1, 0);
+            for (j, list) in pq.lists.iter().enumerate() {
+                w[offsets + j] = w.len() as i32;
+                for &(id, code) in list {
+                    let packed = code
+                        .iter()
+                        .enumerate()
+                        .fold(0, |acc, (r, &z)| acc | (i32::from(z) << (4 * r)));
+                    w.push(id as i32);
+                    w.push(packed);
+                }
+            }
+            w[offsets + pq.lists.len()] = w.len() as i32;
+        }
+        _ => return Err(PyValueError::new_err("Invalid mapped index")),
+    }
+    Ok(w.into_pyarray(py))
 }
 
 #[cfg(test)]

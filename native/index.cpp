@@ -13,6 +13,7 @@
 #include "kernels.hpp"
 #include "workers.hpp"
 #include "ann.hpp"
+#include "mapped.hpp"
 #include <cstring>
 #include <memory>
 
@@ -544,6 +545,10 @@ public:
 };
 
 PYBIND11_MODULE(_native, m) {
+    m.def("mapped_build", &mapped::build);
+    m.def("mapped_select", &mapped::select);
+    m.def("mapped_ses", &mapped::scan<uint8_t>);
+    m.def("mapped_sfs", &mapped::scan<double>);
     py::class_<ann::Router>(m, "Router");
     Index<uint64_t>::bind(m, "Binary");
     Index<double>::bind(m, "Euclidean");
