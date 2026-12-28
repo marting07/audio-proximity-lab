@@ -11,7 +11,7 @@ import numpy as np
 
 from .catalog import Catalog, METHODS, wav_paths
 from .features import RATE, read_wav
-from .indexes import EXACT, INDEXES
+from .indexes import EXACT, INDEXES, NATIVE
 
 
 def prepare(folder, out, kind="ses", limit=999, seconds=5, seed=42, snr=15):
@@ -51,7 +51,7 @@ def prepare(folder, out, kind="ses", limit=999, seconds=5, seed=42, snr=15):
     return meta
 
 
-def measure(out, backend, count=None):
+def measure(out, backend, count=None, engine="cpp"):
     import resource
 
     meta = json.loads((out / "trial.json").read_text())
@@ -68,7 +68,7 @@ def measure(out, backend, count=None):
     t0 = perf_counter()
     method, _, suffix = backend.partition("-")
     candidates = int(suffix) if suffix else None
-    index = catalog.index(meta["width"], method, candidates=candidates)
+    index = catalog.index(meta["width"], method, candidates=candidates, engine=engine)
     build_s = perf_counter() - t0
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     peak_mib = peak / (1024 ** 2 if sys.platform == "darwin" else 1024)
@@ -110,7 +110,7 @@ def measure(out, backend, count=None):
                          verify_p50_ms=round(float(np.median(verify)), 4))
         results.append(dict(
             top1_agreement=agreement, **audit,
-            index=backend, case=case, queries=len(ids), top1=len(errors), top5=hits5,
+            engine=engine if method in NATIVE else "external", index=backend, case=case, queries=len(ids), top1=len(errors), top5=hits5,
             recall5=round(overlap / sum(map(len, expected)), 5),
             median_error_s=round(float(np.median(errors)), 4) if errors else None,
             build_s=round(build_s, 4), peak_mib=round(peak_mib, 1),
@@ -120,12 +120,12 @@ def measure(out, backend, count=None):
     return results
 
 
-def run(out, backends, count=None):
+def run(out, backends, count=None, engine="cpp"):
     # One process per backend to isolate allocations and high-water marks.
     env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
                VECLIB_MAXIMUM_THREADS="1", MKL_NUM_THREADS="1")
     for name in backends:
-        command = [sys.executable, "-m", "audioprox.compare", str(out), name]
+        command = [sys.executable, "-m", "audioprox.compare", str(out), name, engine]
         if count is not None:
             command.append(str(count))
         try:
@@ -142,7 +142,7 @@ def report(out, backends):
     meta = json.loads((out / "trial.json").read_text())
     results = [r for key in backends for r in json.loads((out / f"{key}.json").read_text())]
     lines = [
-        f"## {meta['fingerprint'].upper()}",
+        f"## {meta['fingerprint'].upper()} · {results[0].get('engine', 'cpp')}",
         "",
         f"{meta['tracks']} pistas · {meta['windows']} ventanas · {meta['dimensions']} dimensiones",
         "",
@@ -197,16 +197,18 @@ def trial_keys(backends, budgets=None):
     return keys
 
 
-def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None, budgets=None):
+def compare(folder, out, kind, limit, seconds, seed, snr, backends, count=None, budgets=None, engine="cpp"):
+    if engine == "rust" and not set(backends) <= set(NATIVE):
+        raise ValueError("Rust requires native indexes")
     if count is not None and not 1 <= count <= limit:
         raise ValueError("Query count must be between 1 and the catalog size")
     keys = trial_keys(backends, budgets)
     meta = prepare(folder, out, kind, limit, seconds, seed, snr)
     print(json.dumps(meta), flush=True)
-    run(out, keys, count)
+    run(out, keys, count, engine)
     report(out, keys)
 
 
 if __name__ == "__main__":
     print(json.dumps(measure(Path(sys.argv[1]), sys.argv[2],
-                             int(sys.argv[3]) if len(sys.argv) > 3 else None)))
+                             int(sys.argv[4]) if len(sys.argv) > 4 else None, sys.argv[3])))

@@ -55,6 +55,40 @@ Las escalas de métodos diferentes son independientes. La búsqueda por distanci
 devuelve vecinos incluso para una consulta desconocida. Identificar grabaciones
 ajenas al catálogo requiere calibrar un umbral con ejemplos negativos.
 
+## Elegir C++ o Rust
+
+[Mediciones de latencia, memoria y aciertos en las 999 pistas](docs/motores.md)
+
+C++ sigue siendo el motor predeterminado. Para habilitar Rust instala además
+la extensión PyO3 desde la raíz, con Rust 1.88 o posterior y Cargo en el PATH.
+Ambas extensiones funcionan en el mismo entorno y leen el mismo catálogo.
+
+```bash
+python -m pip install ./rust
+audioprox search data/ses.npz data/demo/query.wav --index linear --engine rust
+audioprox search data/ses.npz data/demo/query.wav --index linear --engine cpp
+audioprox compare data/demo/tracks --limit 6 --output data/ensayo --indexes linear
+audioprox engines data/ensayo --output data/motores --indexes linear cascade --budgets 5 6
+cargo test --locked --manifest-path rust/Cargo.toml
+python -m unittest discover -s tests -v
+```
+
+- `search`, `benchmark` y `compare` aceptan `--engine rust`. En Python usa
+  `catalog.index(len(query), "linear", engine="rust")`. Se comparten extracción,
+  formato y preparación de los códigos reducidos.
+- Ambos motores implementan `linear`, `kd`, `vp`, `bk`, `mvp`, `lc`, `laesa`,
+  `perm` y `cascade` para SES, SFS y TES. Los índices externos `lsh`, `hnsw`
+  e `inverted` conservan sus implementaciones en Python o FAISS.
+- `engines` reutiliza el catálogo y las consultas guardadas por `compare` en
+  Linux o macOS. Valida los cinco resultados por consulta y escribe
+  `engines.md` y `engines.json`. Los NPZ por motor quedan en local.
+  El valor predeterminado es el conjunto completo de consultas, incluso
+  si el ensayo original midió una muestra. Usa `--queries` para limitarlo.
+  `--parallel` ejecuta ambos procesos a la vez y puede alterar la latencia.
+- Desde la versión 0.4, LAESA y permutaciones reciben las mismas referencias
+  de NumPy en ambos motores. Las candidatas de `perm` pueden cambiar respecto
+  a versiones que elegían esas referencias en C++.
+
 ## Dimensionalidad y búsqueda en dos etapas
 
 [Estudio de las 999 pistas](docs/cascada.md) · [Evaluación de una migración a Rust](docs/migracion-rust.md)

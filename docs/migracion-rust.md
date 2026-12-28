@@ -1,10 +1,12 @@
 # ¿Qué costaría migrar el motor a Rust?
 
+> Estimación histórica, anterior a la implementación. Consulta la [comparación de ambos motores](motores.md) para conocer los resultados medidos.
+
 **Dificultad media para el núcleo lineal y la búsqueda en dos etapas. Media-alta
 para sustituir toda la extensión con paridad de resultados y de rendimiento.**
 Estimación de ingeniería para una persona con experiencia en Rust, C++ y Python.
-El intervalo incluye pruebas locales y empaquetado para el entorno actual. No se
-ha realizado un port ni se ha medido rendimiento Rust.
+El intervalo incluye pruebas locales y empaquetado para el entorno actual. En esta etapa
+aún no se había implementado ni medido el motor Rust.
 
 ## Alcance
 

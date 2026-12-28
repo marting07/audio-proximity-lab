@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 
 from .features import FINGERPRINTS, RATE, Fingerprint, read_wav
-from .indexes import INDEXES
+from .indexes import INDEXES, NATIVE
 from .landmarks import HOP, Inverted, pairs
 
 VERSION = 1
@@ -89,7 +89,11 @@ class Catalog:
         sequences = np.split(values, np.cumsum(lengths)[:-1])
         return cls(kind, dict(zip(names, sequences)))
 
-    def index(self, width, backend=None, *, candidates=None):
+    def index(self, width, backend=None, *, candidates=None, engine="cpp"):
+        if engine not in ("cpp", "rust"):
+            raise ValueError(f"Unknown engine: {engine}")
+        if engine == "rust" and (self.kind == "peaks" or (backend or "linear") not in NATIVE):
+            raise ValueError("This index is external to both native engines")
         if candidates is not None and backend != "cascade":
             raise ValueError("Candidate count applies only to cascade")
         if self.kind == "peaks":
@@ -99,7 +103,7 @@ class Catalog:
         backend = backend or "linear"
         if backend not in INDEXES:
             raise ValueError(f"Unknown frame index: {backend}")
-        return WindowSearch(self, width, backend, candidates)
+        return WindowSearch(self, width, backend, candidates, engine)
 
 
 class SharedWindows:
@@ -122,7 +126,7 @@ class SharedWindows:
 
 
 class WindowSearch:
-    def __init__(self, catalog, width, backend, candidates=None):
+    def __init__(self, catalog, width, backend, candidates=None, engine="cpp"):
         if width < 1:
             raise ValueError("Empty query")
         self.feature = catalog.feature
@@ -146,11 +150,15 @@ class WindowSearch:
         else:
             matrix = SharedWindows(blocks, self.owners, width)
         options = {} if candidates is None else {"candidates": candidates}
+        if backend in NATIVE:
+            options["engine"] = engine
         self.backend = INDEXES[backend](matrix, self.owners, self.feature.metric, **options)
 
     def search(self, sequence, k=5):
         if self.feature.metric == "hamming" and sequence.dtype != bool:
             raise ValueError("Expected a binary query")
+        if self.feature.metric != "hamming" and sequence.dtype != np.float64:
+            sequence = np.asarray(sequence, dtype=np.float64)
         if not np.isfinite(sequence).all():
             raise ValueError("Query contains non-finite values")
         if k < 1 or sequence.shape != (self.width, self.feature.dimensions):

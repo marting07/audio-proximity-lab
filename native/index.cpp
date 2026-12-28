@@ -305,10 +305,17 @@ class Index {
         for (int j = 0; j < m; ++j) values[order[j]] = j;
     }
 
-    void build_table(Rows ids) {
+    void build_table(Rows ids, Rows refs) {
         int m = std::min(n, method == "laesa" ? 16 : 32);
-        std::shuffle(ids.begin(), ids.end(), rng);
-        pivots.assign(ids.begin(), ids.begin() + m);
+        if (refs.empty()) {
+            std::shuffle(ids.begin(), ids.end(), rng);
+            refs.assign(ids.begin(), ids.begin() + m);
+        }
+        if (int(refs.size()) != m || *std::min_element(refs.begin(), refs.end()) < 0 ||
+            *std::max_element(refs.begin(), refs.end()) >= n ||
+            int(std::set<int>(refs.begin(), refs.end()).size()) != m)
+            throw std::invalid_argument("Invalid reference IDs");
+        pivots = std::move(refs);
         table.resize(size_t(m) * n);
         for (int i = 0; i < n; ++i) {
             double* values = table.data() + size_t(i) * m;
@@ -349,12 +356,16 @@ class Index {
         size_t budget = std::min(scores.size(), size_t(std::max(256, (n + 19) / 20)));
         if (budget < scores.size())
             std::nth_element(scores.begin(), scores.begin() + budget, scores.end());
-        for (size_t i = 0; i < scores.size() && (i < budget || int(top.leaders.size()) < top.k); ++i)
-            check(scores[i].second, q, top);
+        for (size_t i = 0; i < budget; ++i) check(scores[i].second, q, top);
+        if (int(top.leaders.size()) < top.k) {
+            std::sort(scores.begin() + budget, scores.end());
+            for (size_t i = budget; i < scores.size() && int(top.leaders.size()) < top.k; ++i)
+                check(scores[i].second, q, top);
+        }
     }
 
 public:
-    Index(Matrix x, Rows labels, std::string key, int width)
+    Index(Matrix x, Rows labels, std::string key, int width, Rows refs = {})
         : data(std::move(x)), owners(std::move(labels)), method(std::move(key)) {
         if (data.ndim() != 2 || !data.size() || owners.empty() || owners.size() > INT_MAX
             || width <= 0 || (binary && width != 1)
@@ -383,7 +394,7 @@ public:
         else if (method == "vp" || method == "mvp") build_vp(root, std::move(ids), method == "mvp");
         else if (method == "bk") build_bk();
         else if (method == "lc") build_clusters(std::move(ids));
-        else if (method == "laesa" || method == "perm") build_table(std::move(ids));
+        else if (method == "laesa" || method == "perm") build_table(std::move(ids), std::move(refs));
         else throw std::invalid_argument("Unknown index");
     }
 
@@ -454,6 +465,7 @@ public:
     static void bind(py::module_& m, const char* name) {
         py::class_<Index>(m, name)
             .def(py::init<Matrix, Rows, std::string, int>())
+            .def(py::init<Matrix, Rows, std::string, int, Rows>())
             .def("shortlist", &Index::shortlist)
             .def("verify", &Index::verify)
             .def("search", &Index::search);

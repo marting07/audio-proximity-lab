@@ -7,10 +7,13 @@ import numpy as np
 
 from .catalog import Catalog, METHODS, wav_paths
 from .features import RATE, read_wav
-from .indexes import EXACT, INDEXES
+from .indexes import EXACT, INDEXES, NATIVE
 
 
-def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False):
+def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False, engine="cpp"):
+    if engine == "rust" and "peaks" in kinds:
+        raise ValueError("Peak voting runs outside the native engines")
+    methods = NATIVE if engine == "rust" else INDEXES
     paths = wav_paths(root)[:limit]
     rng = np.random.default_rng(seed)
     noise_rng = np.random.default_rng([seed, 1])
@@ -38,9 +41,9 @@ def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False):
         catalog = Catalog(kind, tracks[kind])
         width = len(queries[kind][0][2])
         reference = None
-        for backend in (["inverted"] if kind == "peaks" else INDEXES):
+        for backend in (["inverted"] if kind == "peaks" else methods):
             t0 = perf_counter()
-            index = catalog.index(width, backend)
+            index = catalog.index(width, backend, engine=engine)
             build_time = perf_counter() - t0
             times, errors, results = [], [], []
             for name, offset, sequence in queries[kind]:
@@ -59,6 +62,7 @@ def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False):
                           for a, b in zip(results, reference))
             total = sum(map(len, reference))
             yield {
+                "engine": engine if backend in NATIVE else "external",
                 "recall5": round(overlap / total, 5) if kind != "peaks" and total else None,
                 "fingerprint": kind, "index": backend, "queries": len(paths),
                 "top1": len(errors), "top5": sum(

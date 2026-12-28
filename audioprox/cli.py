@@ -10,7 +10,8 @@ from .catalog import Catalog, METHODS
 from .compare import compare
 from .features import FINGERPRINTS, read_wav
 from .geometry import profile_trial, save_study
-from .indexes import INDEXES
+from .engines import replay
+from .indexes import INDEXES, NATIVE, native_module
 
 
 def positive(value):
@@ -54,8 +55,19 @@ def main():
     trial.add_argument("--seed", type=int, default=42)
     trial.add_argument("--snr", type=float, default=15)
     trial.add_argument("--fingerprint", choices=FINGERPRINTS, default="ses")
-    trial.add_argument("--indexes", choices=INDEXES, nargs="+", default=list(INDEXES))
+    trial.add_argument("--indexes", choices=INDEXES, nargs="+", default=None)
     trial.add_argument("--budgets", type=positive, nargs="+", help="Track budgets for cascade")
+
+    for subcommand in (search, bench, trial):
+        subcommand.add_argument("--engine", choices=("cpp", "rust"), default="cpp")
+
+    engines = commands.add_parser("engines", help="Replay an existing comparison with C++ and Rust")
+    engines.add_argument("folder", type=Path, help="Saved compare directory")
+    engines.add_argument("--output", type=Path, required=True, help="New results directory")
+    engines.add_argument("--indexes", choices=NATIVE, nargs="+", default=["linear", "cascade"])
+    engines.add_argument("--budgets", type=positive, nargs="+")
+    engines.add_argument("--parallel", action="store_true", help="Run both engines at once, with shared load")
+    engines.add_argument("--queries", type=positive, help="Seeded subset, default all")
 
     geometry = commands.add_parser("geometry", help="Study pairwise distances and PCA")
     geometry.add_argument("folder", type=Path)
@@ -70,14 +82,18 @@ def main():
     profile.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     try:
-        if args.command == "build":
+        if getattr(args, "engine", None) == "rust":
+            native_module("rust")
+        if args.command == "engines":
+            replay(args.folder, args.output, args.indexes, args.budgets, args.queries, parallel=args.parallel)
+        elif args.command == "build":
             catalog = Catalog.build(args.folder, args.fingerprint)
             catalog.save(args.catalog)
             print(json.dumps({"tracks": len(catalog.tracks), "fingerprint": catalog.kind}))
         elif args.command == "search":
             catalog = Catalog.load(args.catalog)
             query = catalog.feature.extract(read_wav(args.query))
-            index = catalog.index(len(query), args.index, candidates=args.candidates)
+            index = catalog.index(len(query), args.index, candidates=args.candidates, engine=args.engine)
             hits = index.search(query, args.k)
             print(json.dumps([asdict(hit) for hit in hits], indent=2, ensure_ascii=False))
         elif args.command == "profile":
@@ -85,11 +101,12 @@ def main():
         elif args.command == "geometry":
             save_study(args.folder, args.output, args.limit, args.seconds, args.seed, args.long_tes)
         elif args.command == "compare":
+            indexes = args.indexes or (NATIVE if args.engine == "rust" else list(INDEXES))
             compare(args.folder, args.output, args.fingerprint, args.limit, args.seconds,
-                    args.seed, args.snr, args.indexes, args.queries, args.budgets)
+                    args.seed, args.snr, indexes, args.queries, args.budgets, args.engine)
         else:
             for row in evaluate(args.folder, list(dict.fromkeys(args.fingerprints)),
-                                args.limit, args.seconds, args.seed, args.snr, args.aligned):
+                                args.limit, args.seconds, args.seed, args.snr, args.aligned, args.engine):
                 print(json.dumps(row))
     except (ValueError, OSError, EOFError, OverflowError) as exc:
         parser.error(str(exc))

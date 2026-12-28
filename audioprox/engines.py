@@ -1,0 +1,198 @@
+"""Replay one immutable trial in fresh processes and check per-query parity."""
+import json
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import subprocess
+import sys
+from time import perf_counter_ns
+
+import numpy as np
+
+from .catalog import Catalog
+from .compare import trial_keys
+from .features import RATE
+from .indexes import EXACT, NATIVE, native_module
+
+CASES = ("clean", "noisy")
+MIB = 1024**2
+
+
+def worker(folder, engine, key, count):
+    import psutil
+    import resource
+
+    meta = json.loads((folder / "trial.json").read_text())
+    db = Catalog.load(folder / "catalog.npz")
+    names = list(db.tracks)
+    width = meta["width"]
+    if len(names) != meta["tracks"] or db.kind != meta["fingerprint"]:
+        raise ValueError("Trial and catalog metadata differ")
+    if sum(max(0, len(seq) - width + 1) for seq in db.tracks.values()) != meta["windows"]:
+        raise ValueError("Inconsistent window count")
+    with np.load(folder / "queries.npz", allow_pickle=False) as archive:
+        queries = [archive[case] for case in CASES]
+    if any(a.shape != (len(names), width, db.feature.dimensions) for a in queries):
+        raise ValueError("Inconsistent query shape")
+    ids = np.arange(len(names))
+    if count:
+        if not 1 <= count <= len(ids):
+            raise ValueError("Invalid query count")
+        ids = np.random.default_rng(meta["seed"]).permutation(ids)[:count]
+    method, _, budget = key.partition("-")
+    native_module(engine)
+    process = psutil.Process()
+    before = process.memory_info().rss / MIB
+    start = perf_counter_ns()
+    index = db.index(width, method, candidates=int(budget) if budget else None, engine=engine)
+    build = (perf_counter_ns() - start) / 1e9
+    ready = process.memory_info().rss / MIB
+    labels = {name: i for i, name in enumerate(names)}
+    k = min(5, len(index.names))
+    shape = (2, len(ids))
+    ranks = np.empty((*shape, k), dtype=np.int32)
+    starts = np.empty_like(ranks)
+    distances = np.empty_like(ranks, dtype=np.float64)
+    ms = np.empty(shape)
+    evaluations = np.empty(shape)
+    for q in queries[0][:3]:
+        index.search(q, k)
+    for j, i in enumerate(ids):
+        for c in range(2):
+            seq = queries[c][i]
+            start = perf_counter_ns()
+            hits = index.search(seq, k)
+            ms[c, j] = (perf_counter_ns() - start) / 1e6
+            if len(hits) != k:
+                raise RuntimeError("Incomplete result set")
+            evaluations[c, j] = index.backend.evaluations
+            for h, hit in enumerate(hits):
+                ranks[c, j, h] = labels[hit.track]
+                starts[c, j, h] = round(hit.seconds * RATE / db.feature.hop)
+                distances[c, j, h] = hit.distance
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    peak /= MIB if sys.platform == "darwin" else 1024
+    result = dict(engine=engine, index=key, queries_per_case=len(ids),
+                  build_s=round(build, 5), baseline_mib=round(before, 2),
+                  ready_mib=round(ready, 2), peak_mib=round(peak, 2),
+                  p50_ms=round(float(np.median(ms)), 5),
+                  p95_ms=round(float(np.percentile(ms, 95)), 5))
+    for c, case in enumerate(CASES):
+        found = ranks[c] == ids[:, None]
+        result[case] = dict(top1=int(found[:, 0].sum()), top5=int(found.any(axis=1).sum()),
+                            p50_ms=round(float(np.median(ms[c])), 5),
+                            p95_ms=round(float(np.percentile(ms[c], 95)), 5),
+                            evaluations=round(float(evaluations[c].mean()), 1))
+    return result, dict(ids=ids, ranks=ranks, starts=starts, distances=distances, ms=ms)
+
+
+def verify(a, b, *, tolerance=1e-12):
+    for key in ("ids", "ranks", "starts"):
+        if not np.array_equal(a[key], b[key]):
+            raise RuntimeError(f"Engine mismatch in {key}")
+    x, y = a["distances"], b["distances"]
+    if (x.shape != y.shape or not np.isfinite(x).all()
+            or not np.allclose(x, y, rtol=tolerance, atol=tolerance)):
+        raise RuntimeError("Engine mismatch in distances")
+    return float(np.max(np.abs(x - y)))
+
+
+def report(summary):
+    """Format aggregate results without paths or track identities."""
+    mode = "simultáneos" if summary["parallel"] else "sucesivos"
+    state = "completa" if summary["complete"] else "parcial"
+    source = "MiniShazam" if summary.get("query_source") == "minishazam" else "laboratorio"
+    rows = summary["methods"]
+    count = rows[0]["cpp"]["queries_per_case"]
+    error = max(pair["max_distance_error"] for pair in rows)
+    lines = [
+        f'## {summary["fingerprint"].upper()} · comparación {state}',
+        "",
+        f'{summary["tracks"]} pistas, {summary["windows"]} ventanas, {count} consultas por condición. '
+        f"Se usaron recortes de {source}. Procesos {mode}. "
+        f"Error absoluto máximo entre motores de {error:.3g}.",
+        "",
+        "| Índice | Motor | Construcción (s) | p50 (ms) | p95 (ms) | RSS base (MiB) | "
+        "RSS listo (MiB) | Pico (MiB) | Top 1 limpio / ruido | Top 5 limpio / ruido |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for pair in rows:
+        for engine, name in (("cpp", "C++"), ("rust", "Rust")):
+            row = pair[engine]
+            clean, noisy = row["clean"], row["noisy"]
+            lines.append(
+                f'| {row["index"]} | {name} | {row["build_s"]:.3f} | {row["p50_ms"]:.3f} | '
+                f'{row["p95_ms"]:.3f} | {row["baseline_mib"]:.1f} | {row["ready_mib"]:.1f} | '
+                f'{row["peak_mib"]:.1f} | {clean["top1"]} / {noisy["top1"]} | '
+                f'{clean["top5"]} / {noisy["top5"]} |'
+            )
+    lines.extend([
+        "",
+        f'Consultas de {summary["seconds"]} s con semilla {summary["seed"]}. '
+        f'Ruido blanco a {summary["snr_db"]} dB de relación señal/ruido. '
+        "La tabla anterior combina las dos condiciones y el pico incluye el proceso completo.",
+        "",
+        "| Índice | Motor | p50 limpio (ms) | p95 limpio (ms) | p50 ruido (ms) | p95 ruido (ms) |",
+        "|---|---|---:|---:|---:|---:|",
+    ])
+    for pair in rows:
+        for engine, name in (("cpp", "C++"), ("rust", "Rust")):
+            row = pair[engine]
+            clean, noisy = row["clean"], row["noisy"]
+            lines.append(
+                f'| {row["index"]} | {name} | {clean["p50_ms"]:.3f} | {clean["p95_ms"]:.3f} | '
+                f'{noisy["p50_ms"]:.3f} | {noisy["p95_ms"]:.3f} |'
+            )
+    return "\n".join(lines) + "\n"
+
+
+def replay(folder, out, methods, budgets=None, count=None, *, parallel=False):
+    if not set(methods) <= set(NATIVE):
+        raise ValueError("Select only indexes implemented by the native engines")
+    keys = trial_keys(methods, budgets)
+    env = dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+               VECLIB_MAXIMUM_THREADS="1", MKL_NUM_THREADS="1")
+    meta = json.loads((folder / "trial.json").read_text())
+    tolerance = 1e-12 if meta["fingerprint"] == "sfs" else 0
+    if count is not None and not 1 <= count <= meta["tracks"]:
+        raise ValueError("Invalid query count")
+    for engine in ("cpp", "rust"):
+        native_module(engine)
+    out.mkdir(parents=True, exist_ok=False)
+    results = []
+    for pos, key in enumerate(keys):
+        rows = {}
+
+        def execute(engine):
+            dest = out / f"{key}-{engine}.npz"
+            cmd = [sys.executable, "-m", "audioprox.engines", str(folder), engine,
+                   key, str(count or 0), str(dest)]
+            return json.loads(subprocess.check_output(cmd, text=True, env=env))
+
+        order = ("cpp", "rust") if pos % 2 == 0 else ("rust", "cpp")
+        with ThreadPoolExecutor(max_workers=2 if parallel else 1) as pool:
+            pair = list(pool.map(execute, order))
+        for record in pair:
+            rows[record["engine"]] = record
+            print(json.dumps(record), flush=True)
+        with (np.load(out / f"{key}-cpp.npz") as cpp,
+              np.load(out / f"{key}-rust.npz") as rust):
+            rows["max_distance_error"] = verify(cpp, rust, tolerance=tolerance)
+            if key in EXACT and key != "linear":
+                with np.load(out / "linear-cpp.npz") as ref:
+                    verify(ref, cpp, tolerance=tolerance)
+                    verify(ref, rust, tolerance=tolerance)
+        results.append(rows)
+        summary = dict(parallel=parallel, query_source=meta.get("query_source", "lab"),
+                       fingerprint=meta["fingerprint"], tracks=meta["tracks"],
+                       windows=meta["windows"], seed=meta["seed"], seconds=meta["seconds"],
+                       snr_db=meta["snr_db"], methods=results, complete=len(results) == len(keys))
+        (out / "engines.json").write_text(json.dumps(summary, indent=2) + "\n")
+        (out / "engines.md").write_text(report(summary), encoding="utf-8")
+    return summary
+
+
+if __name__ == "__main__":
+    record, arrays = worker(Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4]))
+    np.savez(sys.argv[5], **arrays)
+    print(json.dumps(record))

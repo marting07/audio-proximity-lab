@@ -6,8 +6,20 @@ from time import perf_counter_ns
 
 import numpy as np
 
-from . import _native
 from .approximate import HNSW, LSH
+
+
+def native_module(engine):
+    if engine == "cpp":
+        from . import _native
+        return _native
+    if engine == "rust":
+        try:
+            import audioprox_rust
+        except ImportError as exc:
+            raise ValueError("Rust extension unavailable. Run python -m pip install ./rust") from exc
+        return audioprox_rust
+    raise ValueError(f"Unknown engine: {engine}")
 
 
 def packed(vectors):
@@ -21,12 +33,18 @@ def packed(vectors):
 
 
 class MetricIndex:
-    def __init__(self, vectors, owners, metric, *, method):
+    def __init__(self, vectors, owners, metric, *, method, engine="cpp"):
+        native = native_module(engine)
+        args = []
+        if method in ("laesa", "perm"):
+            # Sharing explicit references avoids different C++ and Rust shuffles.
+            count = min(len(owners), 16 if method == "laesa" else 32)
+            args = [np.random.default_rng(42).choice(len(owners), count, replace=False).tolist()]
         self.binary = metric == "hamming"
         if self.binary:
-            self.engine = _native.Binary(packed(vectors), owners, method, 1)
+            self.engine = native.Binary(packed(vectors), owners, method, 1, *args)
         else:
-            self.engine = _native.Euclidean(vectors.frames, owners, method, vectors.width)
+            self.engine = native.Euclidean(vectors.frames, owners, method, vectors.width, *args)
 
     def search(self, q, k):
         hits, self.evaluations = self.engine.search(packed(q) if self.binary else q, k)
@@ -36,11 +54,11 @@ class MetricIndex:
 class Cascade(MetricIndex):
     """Select tracks by compact window scores, then scan all their exact offsets."""
 
-    def __init__(self, vectors, owners, metric, *, candidates=64):
+    def __init__(self, vectors, owners, metric, *, candidates=64, engine="cpp"):
         self.budget = index(candidates)
         if self.budget < 1:
             raise ValueError("Candidate count must be positive")
-        super().__init__(vectors, owners, metric, method="linear")
+        super().__init__(vectors, owners, metric, method="linear", engine=engine)
         self.window_count = len(owners)
         if self.binary:
             # Sample the same bit positions in the query and every database window.
@@ -83,5 +101,6 @@ class Cascade(MetricIndex):
 
 EXACT = ("linear", "kd", "vp", "bk", "mvp", "lc", "laesa")
 APPROX = ("perm", "lsh", "hnsw", "cascade")
+NATIVE = (*EXACT, "perm", "cascade")
 INDEXES = {name: partial(MetricIndex, method=name) for name in (*EXACT, "perm")}
 INDEXES.update(lsh=LSH, hnsw=HNSW, cascade=Cascade)

@@ -23,3 +23,5 @@ data/
 
 *.so
 *.pyd
+
+/rust/target/
