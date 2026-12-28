@@ -1,0 +1,406 @@
+// Exact metric indexes over fixed-length, track-labelled windows.
+#include <pybind11/numpy.h>
+#include <pybind11/stl.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <random>
+#include <set>
+#include <vector>
+
+namespace py = pybind11;
+using std::vector;
+using Rows = vector<int>;
+using Hit = std::pair<double, int>;
+constexpr double inf = std::numeric_limits<double>::infinity();
+
+// The pruning radius is defined by k different tracks. A window can improve
+// an existing track without changing the number of distinct neighbours.
+struct TopK {
+    const Rows& owners;
+    int k;
+    vector<Hit> best;
+    std::set<Hit> leaders;
+    size_t evaluations = 0;
+
+    TopK(const Rows& o, int count, int k) : owners(o), k(k), best(count, {inf, -1}) {}
+
+    double radius() const {
+        return int(leaders.size()) < k ? inf : leaders.rbegin()->first;
+    }
+
+    void offer(int id, double d) {
+        auto& old = best[owners[id]];
+        Hit hit{d, id};
+        if (hit >= old || (int(leaders.size()) == k && hit >= *leaders.rbegin())) return;
+        leaders.erase(old);
+        leaders.insert(hit);
+        old = hit;
+        if (int(leaders.size()) > k) leaders.erase(std::prev(leaders.end()));
+    }
+};
+
+struct Node {
+    int a = -1, b = -1;
+    double split = 0;
+    Rows rows;
+    vector<Node> children;
+    // Distance ranges to both pivots for MVP subtrees.
+    double lo[2] = {inf, inf}, hi[2] = {0, 0};
+};
+
+struct BKNode {
+    int pivot;
+    Rows duplicates;
+    std::map<int, int> edges;
+};
+
+template<class T>
+class Index {
+    using Matrix = py::array_t<T, py::array::c_style | py::array::forcecast>;
+    static constexpr bool binary = std::is_same_v<T, uint64_t>;
+    Matrix data;
+    Rows owners;
+    std::string method;
+    int n, dim, tracks, stride;
+    Node root;
+    vector<BKNode> bk;
+    Rows pivots;
+    vector<double> table;
+    std::mt19937 rng{42};
+
+    const T* row(int i) const {
+        // Each previous track contributes width - 1 extra frames, omitted
+        // from the searchable row IDs so windows never cross boundaries.
+        size_t offset = size_t(i) * stride;
+        if constexpr (!binary) offset += size_t(owners[i]) * (dim - stride);
+        return data.data() + offset;
+    }
+
+    double distance(const T* x, const T* y) const {
+        if constexpr (binary) {
+            int d = 0;
+            for (int j = 0; j < dim; ++j) d += __builtin_popcountll(x[j] ^ y[j]);
+            return d;
+        } else {
+            double lanes[8] = {};
+            int j = 0;
+            for (; j <= dim - 8; j += 8) {
+                for (int l = 0; l < 8; ++l) {
+                    double delta = x[j + l] - y[j + l];
+                    lanes[l] += delta * delta;
+                }
+            }
+            double sum = std::accumulate(lanes, lanes + 8, 0.0);
+            for (; j < dim; ++j) {
+                double delta = x[j] - y[j];
+                sum += delta * delta;
+            }
+            return std::sqrt(sum);
+        }
+    }
+
+    double check(int i, const T* q, TopK& top) const {
+        ++top.evaluations;
+        double d = distance(q, row(i));
+        top.offer(i, d);
+        return d;
+    }
+
+    static double coordinate(const T* x, int j) {
+        if constexpr (binary) return (x[j / 64] >> (j % 64)) & 1;
+        else return x[j];
+    }
+
+    // Use a different coordinate at each depth. For bits, split at 0.5 so
+    // the far branch contributes one whole Hamming mismatch.
+    void build_kd(Node& node, Rows ids, int depth) {
+        int dims = binary ? dim * 64 : dim;
+        if (ids.size() <= 128 || depth == dims) {
+            node.rows = std::move(ids);
+            return;
+        }
+        auto mid = ids.begin() + ids.size() / 2;
+        if constexpr (binary) {
+            for (; depth < dims; ++depth) {
+                mid = std::partition(ids.begin(), ids.end(), [&](int i) {
+                    return coordinate(row(i), depth) == 0;
+                });
+                if (mid != ids.begin() && mid != ids.end()) break;
+            }
+            if (depth == dims) {
+                node.rows = std::move(ids);
+                return;
+            }
+            node.split = 0.5;
+        } else {
+            std::nth_element(ids.begin(), mid, ids.end(), [&](int i, int j) {
+                return row(i)[depth] < row(j)[depth];
+            });
+            node.split = row(*mid)[depth];
+        }
+        node.a = depth;
+        node.children.resize(2);
+        build_kd(node.children[0], Rows(ids.begin(), mid), depth + 1);
+        build_kd(node.children[1], Rows(mid, ids.end()), depth + 1);
+    }
+
+    void visit_kd(const Node& node, const T* q, TopK& top, double bound) const {
+        if (node.a < 0) {
+            for (int i : node.rows) check(i, q, top);
+            return;
+        }
+        double gap = coordinate(q, node.a) - node.split;
+        int near = gap >= 0;
+        visit_kd(node.children[near], q, top, bound);
+        double next = bound + (binary ? 1 : gap * gap);
+        if ((binary ? next : std::sqrt(next)) <= top.radius() + 1e-10)
+            visit_kd(node.children[1 - near], q, top, next);
+    }
+
+    // VP uses two radial partitions. MVP splits each of three shells
+    // into three more using a second shared pivot, storing tight bounds.
+    void build_vp(Node& node, Rows ids, bool multi) {
+        if (ids.size() <= 128) {
+            node.rows = std::move(ids);
+            return;
+        }
+        node.a = ids.back();
+        ids.pop_back();
+        if (multi) {
+            node.b = ids.back();
+            ids.pop_back();
+        }
+        struct Entry { int id; double a, b; };
+        vector<Entry> items;
+        items.reserve(ids.size());
+        for (int i : ids)
+            items.push_back({i, distance(row(i), row(node.a)),
+                             multi ? distance(row(i), row(node.b)) : 0});
+        std::sort(items.begin(), items.end(), [](auto x, auto y) { return x.a < y.a; });
+        int shells = multi ? 3 : 2, sectors = multi ? 3 : 1;
+        for (int s = 0; s < shells; ++s) {
+            auto begin = items.begin() + items.size() * s / shells;
+            auto end = items.begin() + items.size() * (s + 1) / shells;
+            if (multi) std::sort(begin, end, [](auto x, auto y) { return x.b < y.b; });
+            for (int t = 0; t < sectors; ++t) {
+                Node& child = node.children.emplace_back();
+                Rows members;
+                auto last = begin + (end - begin) * (t + 1) / sectors;
+                for (auto it = begin + (end - begin) * t / sectors; it < last; ++it) {
+                    members.push_back(it->id);
+                    child.lo[0] = std::min(child.lo[0], it->a);
+                    child.hi[0] = std::max(child.hi[0], it->a);
+                    child.lo[1] = std::min(child.lo[1], it->b);
+                    child.hi[1] = std::max(child.hi[1], it->b);
+                }
+                build_vp(child, std::move(members), multi);
+            }
+        }
+    }
+
+    void visit_vp(const Node& node, const T* q, TopK& top) const {
+        if (node.a < 0) {
+            for (int i : node.rows) check(i, q, top);
+            return;
+        }
+        double a = check(node.a, q, top);
+        double b = node.b < 0 ? 0 : check(node.b, q, top);
+        std::pair<double, const Node*> order[9];
+        int count = 0;
+        for (const auto& child : node.children) {
+            double lower = std::max({child.lo[0] - a, a - child.hi[0],
+                                     child.lo[1] - b, b - child.hi[1]});
+            order[count++] = {lower, &child};
+        }
+        std::sort(order, order + count);
+        for (int i = 0; i < count && order[i].first <= top.radius() + 1e-10; ++i)
+            visit_vp(*order[i].second, q, top);
+    }
+
+    // ceil(c*d) is integer-valued and obeys the triangle inequality.
+    // Only routing uses these shells. Ranking always uses the original metric.
+    static int shell(double d) { return binary ? int(d) : int(std::ceil(16 * d)); }
+
+    void build_bk() {
+        bk.reserve(n);
+        bk.push_back({0, {}, {}});
+        for (int i = 1; i < n; ++i) {
+            int pos = 0;
+            while (true) {
+                auto& node = bk[pos];
+                int edge = shell(distance(row(i), row(node.pivot)));
+                if (!edge) {
+                    node.duplicates.push_back(i);
+                    break;
+                }
+                auto result = node.edges.emplace(edge, int(bk.size()));
+                if (result.second) {
+                    bk.push_back({i, {}, {}});
+                    break;
+                }
+                pos = result.first->second;
+            }
+        }
+    }
+
+    void visit_bk(const T* q, TopK& top) const {
+        Rows stack{0};
+        while (!stack.empty()) {
+            const auto& node = bk[stack.back()];
+            stack.pop_back();
+            double d = check(node.pivot, q, top);
+            for (int i : node.duplicates) top.offer(i, d);
+            double r = top.radius();
+            int delta = std::isfinite(r) ? shell(r + 1e-10) : INT_MAX / 2;
+            for (auto it = node.edges.lower_bound(shell(d) - delta);
+                 it != node.edges.end() && it->first <= shell(d) + delta; ++it)
+                stack.push_back(it->second);
+        }
+    }
+
+    void build_clusters(Rows ids) {
+        // Remove the nearest block at each step. All later clusters are
+        // outside this covering radius (up to ties on the boundary).
+        while (!ids.empty()) {
+            Node& cluster = root.children.emplace_back();
+            cluster.a = ids.back();
+            ids.pop_back();
+            vector<Hit> order;
+            order.reserve(ids.size());
+            for (int i : ids) order.emplace_back(distance(row(i), row(cluster.a)), i);
+            size_t count = std::min<size_t>(1024, ids.size());
+            if (count < ids.size())
+                std::nth_element(order.begin(), order.begin() + count, order.end());
+            ids.clear();
+            for (size_t j = 0; j < order.size(); ++j) {
+                if (j < count) {
+                    cluster.rows.push_back(order[j].second);
+                    cluster.split = std::max(cluster.split, order[j].first);
+                } else ids.push_back(order[j].second);
+            }
+        }
+    }
+
+    void visit_clusters(const T* q, TopK& top) const {
+        for (const auto& cluster : root.children) {
+            double d = check(cluster.a, q, top);
+            if (d <= top.radius() + cluster.split + 1e-10)
+                for (int i : cluster.rows) check(i, q, top);
+            if (d + top.radius() + 1e-10 < cluster.split) break;
+        }
+    }
+
+    // LAESA uses distances to random references. Permutation search
+    // replaces distances by the inverse permutation of the same references.
+    static void ranks(double* values, int m) {
+        int order[32];
+        std::iota(order, order + m, 0);
+        std::sort(order, order + m, [&](int a, int b) {
+            return values[a] == values[b] ? a < b : values[a] < values[b];
+        });
+        for (int j = 0; j < m; ++j) values[order[j]] = j;
+    }
+
+    void build_table(Rows ids) {
+        int m = std::min(n, method == "laesa" ? 16 : 32);
+        std::shuffle(ids.begin(), ids.end(), rng);
+        pivots.assign(ids.begin(), ids.begin() + m);
+        table.resize(size_t(m) * n);
+        for (int i = 0; i < n; ++i) {
+            double* values = table.data() + size_t(i) * m;
+            for (int j = 0; j < m; ++j) values[j] = distance(row(i), row(pivots[j]));
+            if (method == "perm") ranks(values, m);
+        }
+    }
+
+    void visit_table(const T* q, TopK& top) const {
+        int m = int(pivots.size());
+        vector<double> values(m);
+        vector<bool> seen(n);
+        for (int j = 0; j < m; ++j) {
+            values[j] = check(pivots[j], q, top);
+            seen[pivots[j]] = true;
+        }
+        if (method == "laesa") {
+            for (int i = 0; i < n; ++i) {
+                if (seen[i]) continue;
+                const double* ref = table.data() + size_t(i) * m;
+                int j = 0;
+                double radius = top.radius() + 1e-10;
+                while (j < m && std::abs(ref[j] - values[j]) <= radius) ++j;
+                if (j == m) check(i, q, top);
+            }
+            return;
+        }
+        ranks(values.data(), m);
+        vector<std::pair<int, int>> scores;
+        scores.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            if (seen[i]) continue;
+            const double* ref = table.data() + size_t(i) * m;
+            int score = 0;
+            for (int j = 0; j < m; ++j) score += int(std::abs(ref[j] - values[j]));
+            scores.emplace_back(score, i);
+        }
+        size_t budget = std::min(scores.size(), size_t(std::max(256, (n + 19) / 20)));
+        if (budget < scores.size())
+            std::nth_element(scores.begin(), scores.begin() + budget, scores.end());
+        for (size_t i = 0; i < scores.size() && (i < budget || int(top.leaders.size()) < top.k); ++i)
+            check(scores[i].second, q, top);
+    }
+
+public:
+    Index(Matrix x, Rows labels, std::string key, int width)
+        : data(std::move(x)), owners(std::move(labels)), method(std::move(key)) {
+        if (data.ndim() != 2 || !data.size() || owners.empty() || owners.size() > INT_MAX
+            || width <= 0 || (binary && width != 1)
+            || data.shape(0) > INT_MAX || data.shape(1) > INT_MAX / 64 / width)
+            throw std::invalid_argument("Invalid index dimensions");
+        n = int(owners.size());
+        stride = int(data.shape(1));
+        dim = stride * width;
+        if (*std::min_element(owners.begin(), owners.end()) < 0 ||
+            *std::max_element(owners.begin(), owners.end()) >= n)
+            throw std::invalid_argument("Invalid owner IDs");
+        tracks = 1 + *std::max_element(owners.begin(), owners.end());
+        if (n + size_t(tracks) * (width - 1) != size_t(data.shape(0)))
+            throw std::invalid_argument("Invalid frame layout");
+        Rows ids(n);
+        std::iota(ids.begin(), ids.end(), 0);
+        if (method == "linear") root.rows = std::move(ids);
+        else if (method == "kd") build_kd(root, std::move(ids), 0);
+        else if (method == "vp" || method == "mvp") build_vp(root, std::move(ids), method == "mvp");
+        else if (method == "bk") build_bk();
+        else if (method == "lc") build_clusters(std::move(ids));
+        else if (method == "laesa" || method == "perm") build_table(std::move(ids));
+        else throw std::invalid_argument("Unknown index");
+    }
+
+    std::pair<vector<Hit>, size_t> search(Matrix query, int k) const {
+        if (query.size() != dim || k < 1) throw std::invalid_argument("Invalid query");
+        TopK top(owners, tracks, k);
+        const T* q = query.data();
+        if (method == "linear") for (int i : root.rows) check(i, q, top);
+        else if (method == "kd") visit_kd(root, q, top, 0);
+        else if (method == "vp" || method == "mvp") visit_vp(root, q, top);
+        else if (method == "bk") visit_bk(q, top);
+        else if (method == "lc") visit_clusters(q, top);
+        else visit_table(q, top);
+        return {vector<Hit>(top.leaders.begin(), top.leaders.end()), top.evaluations};
+    }
+
+    static void bind(py::module_& m, const char* name) {
+        py::class_<Index>(m, name)
+            .def(py::init<Matrix, Rows, std::string, int>())
+            .def("search", &Index::search);
+    }
+};
+
+PYBIND11_MODULE(_native, m) {
+    Index<uint64_t>::bind(m, "Binary");
+    Index<double>::bind(m, "Euclidean");
+}

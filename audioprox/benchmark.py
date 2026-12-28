@@ -7,7 +7,7 @@ import numpy as np
 
 from .catalog import Catalog, METHODS, wav_paths
 from .features import RATE, read_wav
-from .indexes import INDEXES
+from .indexes import EXACT, INDEXES
 
 
 def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False):
@@ -53,9 +53,13 @@ def evaluate(root, kinds, limit, seconds, seed, snr, aligned=False):
             del index
             if reference is None:
                 reference = results
-            elif results != reference:
+            elif backend in EXACT and results != reference:
                 raise RuntimeError(f"{kind}/{backend} disagrees with linear search")
+            overlap = sum(len({h.track for h in a} & {h.track for h in b})
+                          for a, b in zip(results, reference))
+            total = sum(map(len, reference))
             yield {
+                "recall5": round(overlap / total, 5) if kind != "peaks" and total else None,
                 "fingerprint": kind, "index": backend, "queries": len(paths),
                 "top1": len(errors), "top5": sum(
                     any(hit.track == name for hit in hits)

@@ -96,8 +96,27 @@ class Catalog:
             return Inverted(self.tracks)
         backend = backend or "linear"
         if backend not in INDEXES:
-            raise ValueError("Expected linear, kd or vp for frame sequences")
+            raise ValueError(f"Unknown frame index: {backend}")
         return WindowSearch(self, width, backend)
+
+
+class SharedWindows:
+    """Expose a dense window matrix without copying overlapping float frames."""
+
+    def __init__(self, sequences, owners, width):
+        self.frames = np.ascontiguousarray(np.concatenate(sequences), dtype=np.float64)
+        self.width = width
+        self.starts = np.arange(len(owners)) + owners * (width - 1)
+        self.shape = (len(owners), width * self.frames.shape[1])
+        self.windows = np.lib.stride_tricks.sliding_window_view(
+            self.frames.ravel(), self.shape[1]
+        )[::self.frames.shape[1]]
+
+    def __len__(self):
+        return len(self.starts)
+
+    def __getitem__(self, rows):
+        return self.windows[self.starts[rows]]
 
 
 class WindowSearch:
@@ -111,18 +130,26 @@ class WindowSearch:
         for name, seq in catalog.tracks.items():
             if len(seq) < width:
                 continue
-            # Keep each track separate, even when clips share the same file name.
-            windows = np.lib.stride_tricks.sliding_window_view(seq, width, axis=0)
-            blocks.append(windows.swapaxes(1, 2).reshape(len(windows), -1))
+            blocks.append(seq)
             self.names.append(name)
         if not blocks:
             raise ValueError("Query is longer than every indexed track")
-        lengths = list(map(len, blocks))
+        lengths = [len(seq) - width + 1 for seq in blocks]
         self.starts = np.cumsum([0] + lengths[:-1])
         self.owners = np.repeat(np.arange(len(blocks)), lengths)
-        self.backend = INDEXES[backend](np.concatenate(blocks), self.owners, self.feature.metric)
+        if self.feature.metric == "hamming":
+            windows = [np.lib.stride_tricks.sliding_window_view(seq, width, axis=0)
+                       for seq in blocks]
+            matrix = np.concatenate([w.swapaxes(1, 2).reshape(len(w), -1) for w in windows])
+        else:
+            matrix = SharedWindows(blocks, self.owners, width)
+        self.backend = INDEXES[backend](matrix, self.owners, self.feature.metric)
 
     def search(self, sequence, k=5):
+        if self.feature.metric == "hamming" and sequence.dtype != bool:
+            raise ValueError("Expected a binary query")
+        if not np.isfinite(sequence).all():
+            raise ValueError("Query contains non-finite values")
         if k < 1 or sequence.shape != (self.width, self.feature.dimensions):
             raise ValueError("Invalid k or query dimensions")
         hits = self.backend.search(sequence.ravel(), min(k, len(self.names)))

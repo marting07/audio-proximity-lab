@@ -6,9 +6,9 @@ afecta a los aciertos, la precisión temporal y el tiempo de búsqueda.
 
 | Huella | Representación | Comparación | Índices |
 | --- | --- | --- | --- |
-| `ses` | Entropía espectral, 24 bits por paso | Hamming normalizada | `linear`, `kd`, `vp` |
-| `sfs` | Planitud espectral, 24 valores por trama | Euclídea | `linear`, `kd`, `vp` |
-| `tes` | Entropía temporal, un bit por segundo después de la primera trama | Hamming normalizada | `linear`, `kd`, `vp` |
+| `ses` | Entropía espectral, 24 bits por paso | Hamming normalizada | 7 exactos y 3 aproximados |
+| `sfs` | Planitud espectral, 24 valores por trama | Euclídea | 7 exactos y 3 aproximados |
+| `tes` | Entropía temporal, un bit por segundo después de la primera trama | Hamming normalizada | 7 exactos y 3 aproximados |
 | `peaks` | Pares de picos del espectrograma | Votos por desfase | `inverted` |
 
 Las tres primeras siguen el manuscrito de Antonio Camarena-Ibarrola y Edgar Chávez,
@@ -19,7 +19,9 @@ Las decisiones de discretización y búsqueda de este proyecto se detallan más 
 
 ## Primera búsqueda
 
-Utiliza Python 3.11 o posterior. La demostración genera seis barridos de frecuencia
+Utiliza Python 3.11 o posterior y un compilador C++17 (Clang o GCC). La instalación
+compila el módulo nativo con pybind11 e instala FAISS para HNSW. El comando
+`compare` usa procesos de Linux o macOS para medir memoria. La demostración genera seis barridos de frecuencia
 y un recorte con ruido, sin descargar audio.
 
 ```bash
@@ -53,7 +55,41 @@ Las escalas de métodos diferentes son independientes. La búsqueda por distanci
 devuelve vecinos incluso para una consulta desconocida. Identificar grabaciones
 ajenas al catálogo requiere calibrar un umbral con ejemplos negativos.
 
-## Comparar métodos
+## Comparar los diez índices con un comando
+
+[Resultados en 999 pistas](docs/resultados.md) · [Implementación de los índices](#índices-y-límites)
+
+```bash
+audioprox compare /ruta/a/los/wav --output data/ensayo --fingerprint ses
+```
+
+El comando exige 999 archivos por defecto. Con menos pistas, indica su número
+con `--limit`. Por ejemplo, para una prueba breve usa
+`audioprox compare data/demo/tracks --limit 6 --output data/prueba`.
+Cada ejecución requiere una carpeta de salida nueva.
+
+- `--seconds 5 --seed 42 --snr 15` son los valores predeterminados. Cada pista
+  tiene una consulta limpia y otra con el mismo recorte y ruido blanco añadido.
+- `--queries 100` selecciona sin reemplazo cien pistas de consulta y conserva
+  el catálogo completo. Si se omite se consulta cada pista.
+- `--indexes mvp lc hnsw` restringe los métodos. Siempre se incluye `linear`.
+- Cada índice se construye una vez en un proceso independiente y se reutiliza
+  para ambas condiciones. Se solicita un hilo a OpenMP y a las bibliotecas BLAS.
+- `report.md` y `summary.json` contienen los resultados agregados. Los NPZ y
+  archivos `linear-*.json` incluyen huellas o nombres de pista. Consérvalos en
+  `data/`. Cada índice completado también deja su propio JSON.
+
+**Top 1 y top 5** cuentan cuántas consultas recuperaron la pista de origen.
+**Recall@5** mide qué proporción de las cinco pistas del recorrido exhaustivo
+aparece entre las cinco devueltas. En catálogos menores se usa el número disponible.
+Para cada índice exacto se verifica también la igualdad de orden, inicio y distancia.
+El p50 y el p95 miden el tiempo por búsqueda, excluyendo lectura, extracción y
+construcción. El pico de memoria es el máximo residente del proceso hasta terminar
+la construcción, incluidos entorno, datos y temporales. La columna de distancias
+cuenta evaluaciones de la métrica por consulta. Las operaciones auxiliares como
+las proyecciones y la comparación de permutaciones solo se reflejan en el tiempo.
+
+## Comparación rápida de huellas
 
 ```bash
 audioprox benchmark data/demo/tracks --fingerprints ses sfs peaks --seed 42
@@ -72,8 +108,7 @@ solo tres bits, con muchos empates.
 Cada línea JSON muestra los conteos de aciertos entre las primeras 1 y 5 pistas,
 el error absoluto mediano de inicio en los aciertos top 1, el tiempo de construcción
 del índice y la mediana por búsqueda. La extracción se realiza antes de medir.
-El programa comprueba el orden, desfase y distancia de los resultados de los
-árboles contra el recorrido exhaustivo. Un desacuerdo interrumpe el experimento.
+Este modo permite comparar también los pares de picos con su índice invertido.
 
 ## Cómo se calculan las huellas
 
@@ -99,14 +134,30 @@ en `data/` y usa archivos locales de confianza. El formato es independiente
 de las bases de MiniShazam.
 
 Para una consulta de N tramas, cada ventana de N tramas consecutivas dentro
-de una pista es un punto. Se omiten pistas con menos de N tramas. El recorrido
-lineal es la referencia. El KD-tree usa L1 sobre bits o L2 sobre números reales.
-El VP-tree poda mediante la desigualdad triangular. Se retiene el mejor punto
-por pista y se desempata por ruta y después por inicio.
+de una pista es un punto. Se omiten pistas con menos de N tramas. Se retiene la mejor
+ventana por pista y se desempata por ruta y después por inicio.
 
-Estos índices se construyen en RAM. El coste de materializar ventanas crece con
-la duración de la consulta y el tamaño del catálogo. Comienza con una colección
-pequeña. El recorrido lineal puede ser más rápido en dimensiones altas.
+| Clave | Método | Estrategia |
+|---|---|---|
+| `linear` | Exhaustivo | Recorre todas las ventanas, con XOR y conteo de bits para Hamming. |
+| `kd` | KD-tree | Divide por coordenadas y acumula una cota por los ejes separados. |
+| `vp` | VP-tree | Separa dos regiones radiales respecto a un pivote. |
+| `bk` | BK-tree | Agrupa por distancia entera. En L2 utiliza el techo de 16 veces la distancia para recorrer el árbol y la distancia original para ordenar. |
+| `mvp` | MVP-tree | Dos pivotes por nodo, tres particiones por pivote y cotas para ambas distancias. |
+| `lc` | List of Clusters | Extrae un centro y sus 1024 vecinos más próximos en cada paso. Usa el radio para excluir grupos. |
+| `laesa` | LAESA | Precalcula distancias a 16 referencias aleatorias y descarta mediante desigualdad triangular. |
+| `perm` | Permutaciones | Compara los rangos de 32 referencias con distancia de Spearman de tipo *footrule*. Revisa el 5 % de las ventanas, con mínimo de 256 si hay suficientes. |
+| `lsh` | Locality-sensitive hashing | 24 tablas de 10 bits muestreados en Hamming o 8 proyecciones gaussianas de ancho 6 en L2. |
+| `hnsw` | HNSW de FAISS | M de 16, efConstruction de 100 y efSearch de 128. Empieza con hasta 128 ventanas y amplía la consulta si aparecen menos de k pistas. |
+
+Los tres últimos son aproximados. Recalculan distancias sobre candidatos y amplían
+la búsqueda si faltan pistas distintas. HNSW usa bits empaquetados para Hamming o planitud
+cuantizada en 8 bits por componente para el grafo SFS y vuelve a evaluar las candidatas con la métrica original. Las evaluaciones
+de HNSW incluyen el contador de FAISS, cuando está disponible, y el reordenamiento.
+
+Los índices residen en RAM. Las ventanas de SFS comparten tramas. HNSW crea además
+su propio grafo y copia los vectores. La búsqueda lineal puede ser más rápida que
+los árboles en dimensiones altas, especialmente con códigos binarios compactos.
 Para varias consultas de la misma longitud, reutiliza el índice en Python.
 
 ```python
@@ -121,5 +172,7 @@ print(index.search(query, k=3))
 ```
 
 Para añadir una huella de tramas, registra en `audioprox/features.py` su extractor,
-salto, dimensiones y métrica. Para otro índice, implementa la interfaz de
-`Linear` en `audioprox/indexes.py` y verifica su equivalencia en las pruebas.
+salto, dimensiones y métrica. Para otro índice, registra en `audioprox/indexes.py` un constructor
+que acepte ventanas, identificadores de pista y métrica. El método `search(q, k)`
+debe devolver pares de distancia e identificador de ventana, y registrar el número
+de evaluaciones en `evaluations`. Declara si es exacto o aproximado y añade pruebas.

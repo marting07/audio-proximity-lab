@@ -8,7 +8,7 @@ from scipy.io import wavfile
 from audioprox.benchmark import evaluate
 from audioprox.catalog import Catalog, METHODS
 from audioprox.features import RATE, entropy, read_wav
-from audioprox.indexes import INDEXES
+from audioprox.indexes import EXACT, INDEXES
 from audioprox.landmarks import Inverted
 from examples.demo import generate
 
@@ -75,7 +75,7 @@ class IndexTest(unittest.TestCase):
                 return values if kind == "sfs" else values > 0.5
 
             catalog = Catalog(kind, {str(i): random_seq(5 + i * 4) for i in range(16)})
-            indexes = [catalog.index(8, key) for key in INDEXES]
+            indexes = [catalog.index(8, key) for key in EXACT]
             for k in (1, 3, 20):
                 for _ in range(8):
                     q = random_seq(8)
@@ -117,7 +117,7 @@ class IntegrationTest(unittest.TestCase):
 
     def test_benchmark(self):
         rows = list(evaluate(self.root / "tracks", ["ses", "sfs"], 4, 5, 42, 15))
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 2 * len(INDEXES))
         self.assertTrue(all(row["top5"] == 4 for row in rows))
 
     def test_unknown_version(self):

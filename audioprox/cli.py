@@ -1,4 +1,4 @@
-"""CLI for building catalogs, searching and comparing exact indexes."""
+"""CLI for building catalogs, searching and comparing proximity indexes."""
 
 import argparse
 from dataclasses import asdict
@@ -7,7 +7,8 @@ from pathlib import Path
 
 from .benchmark import evaluate
 from .catalog import Catalog, METHODS
-from .features import read_wav
+from .compare import compare
+from .features import FINGERPRINTS, read_wav
 from .indexes import INDEXES
 
 
@@ -42,6 +43,17 @@ def main():
     bench.add_argument("--snr", type=float, help="Add white noise at this SNR in dB")
     bench.add_argument("--fingerprints", choices=METHODS, nargs="+", default=["ses", "sfs"])
 
+    trial = commands.add_parser("compare", help="Paired clean/noisy trials in isolated processes")
+    trial.add_argument("folder", type=Path)
+    trial.add_argument("--output", type=Path, required=True, help="New local results directory")
+    trial.add_argument("--limit", type=positive, default=999)
+    trial.add_argument("--queries", type=positive, help="Query a seeded subset per condition")
+    trial.add_argument("--seconds", type=float, default=5)
+    trial.add_argument("--seed", type=int, default=42)
+    trial.add_argument("--snr", type=float, default=15)
+    trial.add_argument("--fingerprint", choices=FINGERPRINTS, default="ses")
+    trial.add_argument("--indexes", choices=INDEXES, nargs="+", default=list(INDEXES))
+
     args = parser.parse_args()
     try:
         if args.command == "build":
@@ -54,6 +66,9 @@ def main():
             index = catalog.index(len(query), args.index)
             hits = index.search(query, args.k)
             print(json.dumps([asdict(hit) for hit in hits], indent=2, ensure_ascii=False))
+        elif args.command == "compare":
+            compare(args.folder, args.output, args.fingerprint, args.limit, args.seconds,
+                    args.seed, args.snr, args.indexes, args.queries)
         else:
             for row in evaluate(args.folder, list(dict.fromkeys(args.fingerprints)),
                                 args.limit, args.seconds, args.seed, args.snr, args.aligned):
