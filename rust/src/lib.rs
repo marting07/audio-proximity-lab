@@ -278,6 +278,8 @@ expose!(Euclidean, f64, u8);
 fn audioprox_rust(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(ann::mapped_build, module)?)?;
     module.add_function(wrap_pyfunction!(mapped::mapped_select, module)?)?;
+    module.add_function(wrap_pyfunction!(mapped::temporal_ses, module)?)?;
+    module.add_function(wrap_pyfunction!(mapped::temporal_sfs, module)?)?;
     module.add_function(wrap_pyfunction!(mapped::mapped_ses, module)?)?;
     module.add_function(wrap_pyfunction!(mapped::mapped_sfs, module)?)?;
     module.add_class::<ann::Router>()?;

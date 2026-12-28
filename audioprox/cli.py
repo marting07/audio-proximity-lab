@@ -46,7 +46,10 @@ def main():
     lookup.add_argument("query", type=Path)
     lookup.add_argument("--engine", choices=("cpp", "rust"), default="cpp")
     lookup.add_argument("--built-by", choices=("cpp", "rust"))
-    lookup.add_argument("--index", choices=("linear", "hnsw", "ivfpq"), default="linear")
+    lookup.add_argument("--index", choices=("linear", "hnsw", "ivfpq", "binary-hnsw", "mih", "opq"),
+                        default="linear")
+    lookup.add_argument("--temporal", action="store_true", help="Vote for the best alignment offsets")
+    lookup.add_argument("--finalists", type=positive, default=32, help="Full scans after temporal voting")
     lookup.add_argument("--threads", type=positive, default=8)
     lookup.add_argument("--candidates", type=positive, default=512)
     lookup.add_argument("-k", type=positive, default=5)
@@ -117,7 +120,7 @@ def main():
         elif args.command == "map-search":
             from .persistent import search_wav
             hits = search_wav(args.folder, args.query, args.index, args.engine, args.built_by,
-                              args.candidates, args.k, args.threads)
+                              args.candidates, args.k, args.threads, args.temporal, args.finalists)
             print(json.dumps(hits, indent=2, ensure_ascii=False))
         elif args.command == "engines":
             replay(args.folder, args.output, args.indexes, args.budgets, args.queries,

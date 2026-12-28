@@ -547,6 +547,8 @@ public:
 PYBIND11_MODULE(_native, m) {
     m.def("mapped_build", &mapped::build);
     m.def("mapped_select", &mapped::select);
+    m.def("temporal_ses", &mapped::scan<uint8_t,true>);
+    m.def("temporal_sfs", &mapped::scan<double,true>);
     m.def("mapped_ses", &mapped::scan<uint8_t>);
     m.def("mapped_sfs", &mapped::scan<double>);
     py::class_<ann::Router>(m, "Router");

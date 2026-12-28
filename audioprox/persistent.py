@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from .indexes import native_module
+from .advanced import binary_bank, binary_codes, positions
 
 
 def _windows(kind, width):
@@ -85,12 +86,15 @@ def build(folder, method, engine):
     from tempfile import NamedTemporaryFile
     import os
     folder = Path(folder)
-    if method not in ('hnsw', 'ivfpq') or engine not in ('cpp', 'rust'):
-        raise ValueError("Expected hnsw/ivfpq and cpp/rust")
+    if method not in ('hnsw', 'ivfpq', 'binary-hnsw', 'mih', 'opq') or engine not in ('cpp', 'rust'):
+        raise ValueError("Invalid method or engine")
     dest = folder/f'{method}-{engine}.npy'
     if dest.exists():
         raise FileExistsError(dest)
-    codes = _anchors(folder, _metadata(folder))
+    meta = _metadata(folder)
+    if method == 'opq' and meta['kind'] != 'sfs':
+        raise ValueError("OPQ requires SFS")
+    codes = binary_bank(folder, meta, create=True) if method in ('binary-hnsw', 'mih') else _anchors(folder, meta)
     words = native_module(engine).mapped_build(codes, method)
     with NamedTemporaryFile(dir=folder) as tmp:
         np.save(tmp, words)
@@ -122,25 +126,39 @@ class MappedIndex:
         if method == 'linear':
             return
         owner = built_by or engine
-        if method not in ('hnsw', 'ivfpq') or owner not in ('cpp', 'rust'):
+        if method not in ('hnsw', 'ivfpq', 'binary-hnsw', 'mih', 'opq') or owner not in ('cpp', 'rust'):
             raise ValueError("Unknown persistent index")
-        self.codes = _anchors(folder, meta)
+        if method in ('binary-hnsw', 'mih'):
+            self.codes = binary_bank(folder, meta)
+            self.anchors = len(positions(meta['frames']))
+        else:
+            if method == 'opq' and binary:
+                raise ValueError("OPQ requires SFS")
+            self.codes = _anchors(folder, meta)
         path = folder/f'{method}-{owner}.npy'
         self.words = np.load(path, mmap_mode='r', allow_pickle=False)
         w = self.words
         n = len(self.codes)
         if w.dtype != np.int32 or w.ndim != 1 or not w.flags.aligned:
             raise ValueError("Invalid routing table")
-        if method == 'hnsw':
+        if method in ('hnsw', 'binary-hnsw'):
             if not (17*n+2 <= len(w) <= 81*n+2 and w[1] == n+2 and w[n+1] == len(w)):
                 raise ValueError("Invalid graph size")
-        elif len(w) != 3 + 25*min(n, 128) + 24*min(n, 16) + 2*n:
+        elif method == 'mih':
+            if len(w) != 12*65536 + 1 + 12*n:
+                raise ValueError("Invalid MIH size")
+        elif len(w) != 3 + 25*min(n, 128) + 24*min(n, 16) + 2*n + (576 if method == 'opq' else 0):
             raise ValueError("Invalid posting table size")
 
     def _select(self, queries, budget):
-        codes = describe(self.kind, queries)
+        if self.method in ('binary-hnsw', 'mih'):
+            packed = np.packbits(queries, axis=-1).reshape(len(queries), 72)
+            blocks = np.lib.stride_tricks.sliding_window_view(packed, 24, axis=1)[:, ::3]
+            codes = binary_codes(blocks)
+        else:
+            codes = describe(self.kind, queries)
         # Compensate for anchor spacing. Neutral padding represents 50% rising bands.
-        if self.kind == 'ses' and self.anchors > 1:
+        if self.kind == 'ses' and self.anchors > 1 and codes.ndim == 2:
             offsets = [0, *(s for d in range(1, 12) for s in (d, -d))]
             padded = np.pad(codes, ((0, 0), (11, 11)), constant_values=128)
             codes = np.stack([padded[:, 11+s:35+s] for s in offsets], axis=1)
@@ -158,7 +176,7 @@ class MappedIndex:
                 return np.sort(np.asarray(unique, dtype=np.int32), axis=1)
             depth = min(budget, 2*depth)
 
-    def search_batch(self, queries, *, candidates=512, k=5):
+    def search_batch(self, queries, *, candidates=512, k=5, temporal=False, finalists=32):
         q = np.asarray(queries)
         binary = self.kind == 'ses'
         if (q.ndim != 3 or not len(q) or q.shape[1:] != (self.width, 24)
@@ -172,7 +190,18 @@ class MappedIndex:
         rows = np.ascontiguousarray(q).reshape(len(q), -1)
         if binary:
             rows = np.packbits(rows, axis=1)
-        return self.scan(self.data, rows, ids, k, self.threads)
+        return self.verify(rows, ids, k, temporal, finalists)
+
+    def verify(self, rows, ids, k, temporal=False, finalists=32):
+        if temporal and self.method == 'linear':
+            raise ValueError("Temporal voting requires an approximate index")
+        if not temporal:
+            return self.scan(self.data, rows, ids, k, self.threads)
+        if finalists < 1:
+            raise ValueError("Expected a positive number of finalists")
+        keep = min(ids.shape[1], max(k, finalists))
+        scan = getattr(self.native, 'temporal_'+self.kind)
+        return [hits[:k] for hits in scan(self.data, rows, ids, keep, self.threads)]
 
 
 def from_catalog(source, folder, engine='cpp'):
@@ -185,11 +214,12 @@ def from_catalog(source, folder, engine='cpp'):
     blocks = (np.stack(arrays[a:a+4096]) for a in range(0, len(arrays), 4096))
     prepare(folder, cat.kind, len(arrays), len(arrays[0]), 24 if cat.kind == 'ses' else 25, blocks)
     (Path(folder)/'names.json').write_text(json.dumps(list(cat.tracks)))
-    for method in ('hnsw', 'ivfpq'):
+    extra = ('binary-hnsw', 'mih') if cat.kind == 'ses' else ('opq',)
+    for method in ('hnsw', 'ivfpq', *extra):
         build(folder, method, engine)
 
 
-def search_wav(folder, query, method, engine, built_by, candidates, k, threads):
+def search_wav(folder, query, method, engine, built_by, candidates, k, threads, temporal=False, finalists=32):
     from .features import FINGERPRINTS, HOP, RATE, read_wav
     ix = MappedIndex(folder, method, engine, built_by=built_by, threads=threads)
     labels = Path(folder)/'names.json'
@@ -197,5 +227,6 @@ def search_wav(folder, query, method, engine, built_by, candidates, k, threads):
     if len(names) != ix.count:
         raise ValueError("Track names do not match catalog")
     q = FINGERPRINTS[ix.kind].extract(read_wav(query))
-    hits = ix.search_batch(q[None], candidates=candidates, k=min(ix.count, k))[0]
+    hits = ix.search_batch(q[None], candidates=candidates, k=min(ix.count, k),
+                           temporal=temporal, finalists=finalists)[0]
     return [dict(track=names[t], distance=d, seconds=start*HOP/RATE) for d, t, start in hits]

@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="750.4" height="344.38" viewBox="0 0 1120 514" role="img" aria-labelledby="title desc">
+<title id="title">SES · 1 000 000 pistas</title>
+<desc id="desc">Verificación completa y temporal con 4 096 candidatas por índice. Los valores exactos de cada lote figuran en las tablas.</desc>
+<rect width="100%" height="100%" fill="#ffffff"/>
+<g font-family="Arial, sans-serif">
+<text x="20" y="34" font-size="25" fill="#122b40" text-anchor="start" font-weight="700">SES · 1 000 000 pistas</text>
+<text x="1100" y="32" font-size="17" fill="#40596c" text-anchor="end" font-weight="400">4 096 candidatas por índice  ·  8 hilos  ·  32 consultas</text>
+<rect x="0" y="52" width="1120.00" height="58" fill="#122b40"/>
+<text x="20" y="77" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Método</text>
+<text x="215" y="77" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Finalistas</text>
+<text x="343" y="77" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Aciertos</text>
+<text x="506" y="77" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Recall@5</text>
+<text x="710" y="77" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Consultas/s</text>
+<text x="938" y="77" font-size="17" fill="#ffffff" text-anchor="start" font-weight="700">Pico (MiB)</text>
+<text x="343" y="99" font-size="15" fill="#c9dfeb" text-anchor="start" font-weight="400">de 32</text>
+<text x="506" y="99" font-size="15" fill="#c9dfeb" text-anchor="start" font-weight="400">de 160 vecinos</text>
+<text x="710" y="99" font-size="15" fill="#c9dfeb" text-anchor="start" font-weight="400">C++  /  Rust</text>
+<text x="938" y="99" font-size="15" fill="#c9dfeb" text-anchor="start" font-weight="400">C++  /  Rust</text>
+<text x="20" y="141" font-size="18" fill="#122b40" text-anchor="start" font-weight="700">SIMD exhaustivo</text>
+<text x="215" y="141" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">Sin votos</text>
+<rect x="343" y="128" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="128" width="80.62" height="11" fill="#18658c"/>
+<text x="439" y="141" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">30</text>
+<rect x="506" y="128" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="128" width="86.00" height="11" fill="#087462"/>
+<text x="602" y="141" font-size="18" fill="#087462" text-anchor="start" font-weight="700">160</text>
+<text x="710" y="141" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">35.56 / 35.98</text>
+<text x="938" y="141" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">550 / 552</text>
+<rect x="0" y="159" width="1120.00" height="144" fill="#edf4f8"/>
+<text x="20" y="189" font-size="18" fill="#122b40" text-anchor="start" font-weight="700">HNSW binario</text>
+<text x="215" y="189" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">Sin votos</text>
+<rect x="343" y="176" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="176" width="29.56" height="11" fill="#18658c"/>
+<text x="439" y="189" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">11</text>
+<rect x="506" y="176" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="176" width="33.33" height="11" fill="#087462"/>
+<text x="602" y="189" font-size="18" fill="#087462" text-anchor="start" font-weight="700">62</text>
+<text x="710" y="189" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">210.74 / 287.21</text>
+<text x="938" y="189" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">1300 / 1304</text>
+<text x="215" y="237" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">5</text>
+<rect x="343" y="224" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="224" width="29.56" height="11" fill="#18658c"/>
+<text x="439" y="237" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">11</text>
+<rect x="506" y="224" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="224" width="33.33" height="11" fill="#087462"/>
+<text x="602" y="237" font-size="18" fill="#087462" text-anchor="start" font-weight="700">62</text>
+<text x="710" y="237" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">163.47 / 212.46</text>
+<text x="938" y="237" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">1298 / 1303</text>
+<text x="215" y="285" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">32</text>
+<rect x="343" y="272" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="272" width="29.56" height="11" fill="#18658c"/>
+<text x="439" y="285" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">11</text>
+<rect x="506" y="272" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="272" width="33.33" height="11" fill="#087462"/>
+<text x="602" y="285" font-size="18" fill="#087462" text-anchor="start" font-weight="700">62</text>
+<text x="710" y="285" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">164.36 / 205.98</text>
+<text x="938" y="285" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">1302 / 1304</text>
+<text x="20" y="333" font-size="18" fill="#122b40" text-anchor="start" font-weight="700">MIH</text>
+<text x="215" y="333" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">Sin votos</text>
+<rect x="343" y="320" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="320" width="59.12" height="11" fill="#18658c"/>
+<text x="439" y="333" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">22</text>
+<rect x="506" y="320" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="320" width="33.86" height="11" fill="#087462"/>
+<text x="602" y="333" font-size="18" fill="#087462" text-anchor="start" font-weight="700">63</text>
+<text x="710" y="333" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">142.12 / 157.95</text>
+<text x="938" y="333" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">1103 / 1137</text>
+<text x="215" y="381" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">5</text>
+<rect x="343" y="368" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="368" width="59.12" height="11" fill="#18658c"/>
+<text x="439" y="381" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">22</text>
+<rect x="506" y="368" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="368" width="33.86" height="11" fill="#087462"/>
+<text x="602" y="381" font-size="18" fill="#087462" text-anchor="start" font-weight="700">63</text>
+<text x="710" y="381" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">118.45 / 136.51</text>
+<text x="938" y="381" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">1102 / 1134</text>
+<text x="215" y="429" font-size="18" fill="#40596c" text-anchor="start" font-weight="400">32</text>
+<rect x="343" y="416" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="343" y="416" width="59.12" height="11" fill="#18658c"/>
+<text x="439" y="429" font-size="18" fill="#18658c" text-anchor="start" font-weight="700">22</text>
+<rect x="506" y="416" width="86.00" height="11" fill="#d3e1e6"/>
+<rect x="506" y="416" width="33.86" height="11" fill="#087462"/>
+<text x="602" y="429" font-size="18" fill="#087462" text-anchor="start" font-weight="700">63</text>
+<text x="710" y="429" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">115.90 / 131.05</text>
+<text x="938" y="429" font-size="18" fill="#122b40" text-anchor="start" font-weight="400">1104 / 1134</text>
+<rect x="20" y="455" width="1080.00" height="1" fill="#c7d4da"/>
+<text x="20" y="479" font-size="16" fill="#40596c" text-anchor="start" font-weight="400">Velocidad del segundo lote. Las finalistas se verifican en todos los inicios. El exhaustivo evalúa todas las pistas.</text>
+<text x="20" y="501" font-size="16" fill="#40596c" text-anchor="start" font-weight="400">El pico de memoria incluye páginas mapeadas y temporales del proceso.</text>
+</g></svg>

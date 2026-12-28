@@ -121,6 +121,40 @@ En `engines`, `--batch-size` mayor que uno mide el tiempo por lote y las
 consultas por segundo. La opción independiente `--parallel` ejecuta los
 procesos de C++ y Rust simultáneamente.
 
+## HNSW binario, MIH, OPQ y verificación temporal
+
+La versión 0.9 añade tres índices globales y votación por desplazamiento.
+El [estudio comparativo](docs/advanced.md) mide rendimiento, precisión y
+memoria en C++ y Rust para 100 000 y un millón de entradas. Usa los mismos
+recortes y catálogos ampliados que la versión 0.8.
+
+| Huella | Clave en `map-search` | Selección |
+|---|---|---|
+| SES | `binary-hnsw` | Grafo global con Hamming de 192 bits |
+| SES | `mih` | Multi-Index Hashing con doce tablas y sondeo a un bit |
+| SFS | `opq` | IVF-PQ con una rotación aprendida de los residuos |
+| SFS | `ivfpq` | Control equivalente sin rotación |
+
+`map-build` crea los índices compatibles con la huella. Para añadir uno a una
+carpeta ya preparada usa `audioprox.persistent.build(folder, method, engine)`.
+Los índices binarios admiten hasta 64 anclas por pista y 20 millones en total.
+Los ejemplos siguientes usan el catálogo y el WAV de la primera búsqueda.
+
+```bash
+audioprox map-build data/ses.npz data/mapped-ses --engine cpp
+audioprox map-search data/mapped-ses data/demo/query.wav --index mih --candidates 6
+audioprox map-search data/mapped-ses data/demo/query.wav --index binary-hnsw --temporal --candidates 6
+audioprox build data/demo/tracks data/sfs-demo.npz --fingerprint sfs
+audioprox map-build data/sfs-demo.npz data/mapped-sfs --engine rust
+audioprox map-search data/mapped-sfs data/demo/query.wav --engine cpp --built-by rust --index opq --temporal
+```
+
+Con `--temporal` se vota por los inicios y se examinan ocho por candidata.
+`--finalists` indica cuántas pistas vuelven a verificarse sobre todos sus
+inicios. El valor predeterminado es 32, limitado por el número de candidatas
+y con un mínimo de k. Sin `--temporal` se verifican todos los inicios de
+cada candidata. La referencia `linear` siempre es exhaustiva.
+
 ## Índices globales persistentes con mmap
 
 El [estudio global de 100 000 y un millón de pistas](docs/global.md)

@@ -16,7 +16,17 @@ fn squared<const N: usize, T: Copy + Into<i32>>(a: &[T; N], b: &[T; N]) -> i32 {
         .sum()
 }
 
+pub(crate) fn hamming(a: &Code, b: &Code) -> i32 {
+    a.as_chunks::<8>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<8>().0)
+        .map(|(&x, &y)| (u64::from_ne_bytes(x) ^ u64::from_ne_bytes(y)).count_ones() as i32)
+        .sum()
+}
+
 struct Hnsw {
+    binary: bool,
     base: usize,
     points: Vec<Code>,
     graph: Vec<Vec<Vec<usize>>>,
@@ -24,12 +34,19 @@ struct Hnsw {
 }
 
 impl Hnsw {
+    fn distance(&self, a: &Code, b: &Code) -> i32 {
+        if self.binary {
+            hamming(a, b)
+        } else {
+            squared(a, b)
+        }
+    }
     fn descend(&self, q: &Code, start: usize, l: usize) -> usize {
-        let mut best = (squared(q, &self.points[start]), start);
+        let mut best = (self.distance(q, &self.points[start]), start);
         loop {
             let node = best.1;
             for &j in &self.graph[node][l] {
-                best = best.min((squared(q, &self.points[j]), j));
+                best = best.min((self.distance(q, &self.points[j]), j));
             }
             if best.1 == node {
                 return node;
@@ -54,7 +71,7 @@ impl Hnsw {
                     return;
                 }
                 seen[id] = stamp;
-                let s = (squared(q, &self.points[id]), id);
+                let s = (self.distance(q, &self.points[id]), id);
                 if best.len() < ef || s < *best.peek().unwrap() {
                     best.push(s);
                     todo.push(Reverse(s));
@@ -84,7 +101,11 @@ impl Hnsw {
     }
 
     fn build(data: &[Code], base: usize) -> Self {
+        Self::with_metric(data, base, false)
+    }
+    fn with_metric(data: &[Code], base: usize, binary: bool) -> Self {
         let mut g = Self {
+            binary,
             base,
             points: data.to_vec(),
             graph: Vec::with_capacity(data.len()),
@@ -118,7 +139,16 @@ impl Hnsw {
                         let pos = back
                             .iter()
                             .enumerate()
-                            .max_by_key(|&(_, &id)| (squared(&data[v], &data[id]), id))
+                            .max_by_key(|&(_, &id)| {
+                                (
+                                    if binary {
+                                        hamming(&data[v], &data[id])
+                                    } else {
+                                        squared(&data[v], &data[id])
+                                    },
+                                    id,
+                                )
+                            })
                             .unwrap()
                             .0;
                         back.swap_remove(pos);
@@ -177,6 +207,77 @@ fn residual(x: &[i32; 24], center: &[i32; 24], j: usize) -> [i32; 4] {
     std::array::from_fn(|d| x[j * 4 + d] - center[j * 4 + d])
 }
 
+// OPQ on coarse residuals. Q15 matches the rounding in native/ann.hpp.
+pub(crate) type Rotation = [[i32; 24]; 24];
+pub(crate) fn project(x: &[i32; 24], r: &Rotation) -> [i32; 24] {
+    r.map(|row| {
+        let sum: i32 = row.iter().zip(x).map(|(a, b)| a * b).sum();
+        (sum + if sum < 0 { -16384 } else { 16384 }) / 32768
+    })
+}
+fn part(x: &[i32; 24], j: usize) -> [i32; 4] {
+    x[j * 4..j * 4 + 4].try_into().unwrap()
+}
+fn fit_books(samples: &[[i32; 24]]) -> [Vec<[i32; 4]>; 6] {
+    std::array::from_fn(|j| {
+        let rows: Vec<_> = samples.iter().map(|x| part(x, j)).collect();
+        train(&rows, 16)
+    })
+}
+fn optimize(samples: &[[i32; 24]]) -> Rotation {
+    let mut r = std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 32768 } else { 0 }));
+    let mut best = r;
+    let mut lowest = i64::MAX;
+    for pass in 0..=6 {
+        let y: Vec<_> = samples.iter().map(|x| project(x, &r)).collect();
+        let books = fit_books(&y);
+        let mut cross = [[0f64; 24]; 24];
+        let mut loss = 0i64;
+        for row in y {
+            for (j, book) in books.iter().enumerate() {
+                let x = part(&row, j);
+                let code = &book[nearest(&x, book)];
+                loss += i64::from(squared(&x, code));
+                for (a, &v) in row.iter().enumerate() {
+                    for (b, &z) in code.iter().enumerate() {
+                        cross[a][4 * j + b] += f64::from(v * z);
+                    }
+                }
+            }
+        }
+        if loss < lowest {
+            lowest = loss;
+            best = r;
+        }
+        if pass == 6 {
+            break;
+        }
+        // Improve the orthogonal fit with a cyclic sweep of plane rotations.
+        let mut matrix = r.map(|row| row.map(f64::from));
+        for i in 0..24 {
+            for j in i + 1..24 {
+                let mut c = cross[i][i] + cross[j][j];
+                let mut s = cross[j][i] - cross[i][j];
+                let norm = (c * c + s * s).sqrt();
+                if norm == 0. {
+                    continue;
+                }
+                c /= norm;
+                s /= norm;
+                for rows in [&mut cross, &mut matrix] {
+                    for k in 0..24 {
+                        let (a, b) = (rows[i][k], rows[j][k]);
+                        rows[i][k] = c * a + s * b;
+                        rows[j][k] = c * b - s * a;
+                    }
+                }
+            }
+        }
+        r = matrix.map(|row| row.map(|v| v.round() as i32));
+    }
+    best
+}
+
 struct IvfPq {
     coarse: Vec<[i32; 24]>,
     books: [Vec<[i32; 4]>; 6],
@@ -185,36 +286,47 @@ struct IvfPq {
 
 impl IvfPq {
     fn build(data: &[Code]) -> Self {
-        Self::with_cells(data, 32)
+        Self::with_cells(data, 32, false).0
     }
-    fn with_cells(data: &[Code], cells: usize) -> Self {
+    fn with_cells(data: &[Code], cells: usize, opq: bool) -> (Self, Option<Rotation>) {
         let n = data.len().min(32 * cells);
         let sample: Vec<_> = (0..n)
             .map(|i| data[i * data.len() / n].map(i32::from))
             .collect();
         let coarse = train(&sample, cells);
-        let cells: Vec<_> = sample.iter().map(|x| nearest(x, &coarse)).collect();
-        let books = std::array::from_fn(|j| {
-            let rows: Vec<_> = sample
-                .iter()
-                .zip(&cells)
-                .map(|(x, &c)| residual(x, &coarse[c], j))
-                .collect();
-            train(&rows, 16)
-        });
+        let mut rows: Vec<[i32; 24]> = sample
+            .iter()
+            .map(|x| {
+                let center = &coarse[nearest(x, &coarse)];
+                std::array::from_fn(|j| x[j] - center[j])
+            })
+            .collect();
+        let rotation = opq.then(|| optimize(&rows));
+        if let Some(r) = &rotation {
+            for x in &mut rows {
+                *x = project(x, r);
+            }
+        }
+        let books = fit_books(&rows);
         let mut lists = vec![vec![]; coarse.len()];
         for (id, code) in data.iter().enumerate() {
             let x = code.map(i32::from);
             let c = nearest(&x, &coarse);
-            let codes =
-                std::array::from_fn(|j| nearest(&residual(&x, &coarse[c], j), &books[j]) as u8);
+            let mut diff = std::array::from_fn(|j| x[j] - coarse[c][j]);
+            if let Some(r) = &rotation {
+                diff = project(&diff, r);
+            }
+            let codes = std::array::from_fn(|j| nearest(&part(&diff, j), &books[j]) as u8);
             lists[c].push((id as u32, codes));
         }
-        Self {
-            coarse,
-            books,
-            lists,
-        }
+        (
+            Self {
+                coarse,
+                books,
+                lists,
+            },
+            rotation,
+        )
     }
 
     fn search(&self, q: &Code, owners: &[usize], costs: &mut [i32], budget: usize) {
@@ -345,6 +457,11 @@ impl Router {
     }
 }
 
+pub(crate) const BUCKETS: usize = 12 * 65536;
+pub(crate) fn key(x: &Code, j: usize) -> usize {
+    (j << 16) + usize::from(u16::from_be_bytes([x[2 * j], x[2 * j + 1]]))
+}
+
 // Identical int32 layout in native/mapped.hpp. All offsets count words.
 #[pyo3::pyfunction]
 pub fn mapped_build<'py>(
@@ -361,8 +478,8 @@ pub fn mapped_build<'py>(
     let data = codes.as_slice()?.as_chunks::<24>().0;
     let mut w = Vec::new();
     match method {
-        "hnsw" => {
-            let h = Hnsw::build(data, 0);
+        "hnsw" | "binary-hnsw" => {
+            let h = Hnsw::with_metric(data, 0, method == "binary-hnsw");
             w.reserve(19 * n + 2);
             w.resize(n + 2, 0);
             w[0] = h.entry as i32;
@@ -376,8 +493,31 @@ pub fn mapped_build<'py>(
             }
             w[n + 1] = w.len() as i32;
         }
-        "ivfpq" => {
-            let pq = IvfPq::with_cells(data, 128);
+        "mih" => {
+            w.resize(BUCKETS + 1 + 12 * n, 0);
+            w[0] = (BUCKETS + 1) as i32;
+            for x in data {
+                for j in 0..12 {
+                    w[key(x, j) + 1] += 1;
+                }
+            }
+            for i in 1..=BUCKETS {
+                w[i] += w[i - 1];
+            }
+            let mut cursor = w[..BUCKETS].to_vec();
+            for (i, x) in data.iter().enumerate() {
+                for j in 0..12 {
+                    let b = key(x, j);
+                    w[cursor[b] as usize] = i as i32;
+                    cursor[b] += 1;
+                }
+            }
+        }
+        "ivfpq" | "opq" => {
+            let (pq, rotation) = IvfPq::with_cells(data, 128, method == "opq");
+            if let Some(r) = rotation {
+                w.extend_from_slice(r.as_flattened());
+            }
             w.reserve(2 * n + 4096);
             w.push(pq.coarse.len() as i32);
             w.push(pq.books[0].len() as i32);

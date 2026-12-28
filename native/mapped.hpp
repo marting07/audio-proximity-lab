@@ -13,6 +13,10 @@ inline void require(bool ok) {
 }
 
 // Flat int32 layout shared with Rust. Offsets are absolute word indices.
+constexpr int buckets = 12 * 65536;
+inline int key(const ann::Code& x,int j) {
+    return (j<<16) + (int(x[2*j])<<8) + x[2*j+1];
+}
 inline py::array_t<int32_t> build(Array<uint8_t> codes, const std::string& method) {
     require(codes.ndim()==2 && codes.shape(1)==24 && codes.shape(0)>0 && codes.shape(0)<=20000000);
     int n = int(codes.shape(0));
@@ -20,8 +24,9 @@ inline py::array_t<int32_t> build(Array<uint8_t> codes, const std::string& metho
     static_assert(sizeof(ann::Code)==24);
     std::memcpy(data.data(), codes.data(), codes.size());
     vector<int32_t> words;
-    if (method=="hnsw") {
+    if (method=="hnsw" || method=="binary-hnsw") {
         ann::Hnsw h;
+        h.binary = method=="binary-hnsw";
         h.build(data.data(),0,n);
         words.reserve(19*n+2);
         words.resize(n+2);
@@ -37,9 +42,19 @@ inline py::array_t<int32_t> build(Array<uint8_t> codes, const std::string& metho
             }
         }
         words[n+1] = int(words.size());
-    } else if (method=="ivfpq") {
+    } else if (method=="mih") {
+        words.resize(buckets+1+12*n);
+        words[0]=buckets+1;
+        for (auto& x:data) for (int j=0;j<12;++j) ++words[key(x,j)+1];
+        for (int i=1;i<=buckets;++i) words[i]+=words[i-1];
+        vector<int> cursor(words.begin(),words.begin()+buckets);
+        for (int i=0;i<n;++i) for (int j=0;j<12;++j)
+            words[cursor[key(data[i],j)]++]=i;
+    } else if (method=="ivfpq" || method=="opq") {
         ann::IvfPq pq;
-        pq.build(data.data(),n,128);
+        pq.build(data.data(),n,128,method=="opq");
+        if (method=="opq") for (auto& row:pq.rotation)
+            words.insert(words.end(),row.begin(),row.end());
         words.reserve(2*n+4096);
         words.push_back(int(pq.coarse.size()));
         words.push_back(int(pq.books[0].size()));
@@ -73,10 +88,12 @@ struct View {
     int length;
     const uint8_t* codes;
     int n;
+    bool binary;
 
     Score score(const Code& q, int i) const {
         require(i>=0 && i<n);
-        return {squared(q,codes+size_t(i)*24),i};
+        auto p = codes+size_t(i)*24;
+        return {binary ? hamming(q.data(),p) : squared(q,p),i};
     }
     int height(int i) const {
         require(i>=0 && i<n);
@@ -128,11 +145,52 @@ struct View {
         while (!best.empty()) { out[best.size()-1]=best.top(); best.pop(); }
         return out;
     }
-    Scores pq(const Code& q, int need) const {
+    Scores mih(const Code& q, int limit, int anchors) const {
+        int need=limit*anchors;
+        require(length==buckets+1+12*n && w[0]==buckets+1 && w[buckets]==length);
+        vector<uint64_t> seen((n+63)/64);
+        Scores best;
+        best.reserve(need);
+        auto visit=[&](int id) {
+            require(id>=0 && id<n);
+            auto& word=seen[id/64];
+            uint64_t mask=uint64_t(1)<<(id%64);
+            if (word&mask) return;
+            word |= mask;
+            auto s=score(q,id);
+            if (int(best.size())<need) {
+                best.push_back(s);
+                std::push_heap(best.begin(),best.end());
+            } else if (s<best.front()) {
+                std::pop_heap(best.begin(),best.end());
+                best.back()=s;
+                std::push_heap(best.begin(),best.end());
+            }
+        };
+        // Probe each exact substring and all one-bit neighbors.
+        for (int j=0;j<12;++j) for (int bit=0;bit<=16;++bit) {
+            int b=key(q,j) ^ (bit==16 ? 0 : (1<<bit));
+            int a=w[b], end=w[b+1];
+            require(a>=buckets+1 && a<=end && end<=length);
+            for (int i=a;i<end;++i) visit(w[i]);
+        }
+        if (int(best.size())<need) {
+            std::unordered_set<int> tracks;
+            for (auto [d,id]:best) tracks.insert(id/anchors);
+            if (int(tracks.size())<limit) for (int i=0;i<n;++i) visit(i);
+        }
+        std::sort_heap(best.begin(),best.end());
+        return best;
+    }
+    Scores pq(const Code& q, int need, const Rotation* rotation) const {
         require(length>=2 && w[0]==std::min(n,128) && w[1]==std::min(n,16));
         int k=w[0], b=w[1], books=2+24*k, off=books+24*b;
-        require(length==off+k+1+2*n && w[off]==off+k+1 && w[off+k]==length);
-        for (int i=2;i<off;++i) require(w[i]>=-255 && w[i]<=255);
+        int prefix=rotation ? 576 : 0;
+        require(length==off+k+1+2*n && w[off]==prefix+off+k+1 && w[off+k]==prefix+length);
+        for (int i=2;i<off;++i) {
+            int bound=rotation && i>=books ? 1300 : 255;
+            require(w[i]>=(i<books ? 0 : -bound) && w[i]<=bound);
+        }
         // At most anchors * limit rows are needed for limit distinct tracks.
         Scores probes, out;
         out.reserve(need);
@@ -141,11 +199,14 @@ struct View {
         int visited=0;
         for (auto [dist,c] : probes) {
             int lut[6][16];
+            auto diff=difference(IvfPq::widen(q),center(c));
+            if (rotation) diff=project(diff,*rotation);
             for (int j=0;j<6;++j) {
-                V<4> r=IvfPq::residual(IvfPq::widen(q),center(c),j);
+                V<4> r=part(diff,j);
                 for (int z=0;z<b;++z) lut[j][z]=squared(r,w+books+4*(j*b+z));
             }
-            int a=w[off+c], end=w[off+c+1];
+            require(w[off+c]>=prefix && w[off+c+1]>=prefix);
+            int a=w[off+c]-prefix, end=w[off+c+1]-prefix;
             require(a>=off+k+1 && end>=a && end<=length && (end-a)%2==0);
             for (int i=a;i<end;i+=2) {
                 int id=w[i], packed=w[i+1], d=0;
@@ -186,9 +247,18 @@ inline vector<vector<int>> select(Array<int32_t> words, Array<uint8_t> codes,
     aligned(words);
     require(words.ndim()==1 && words.size()<=INT_MAX && codes.ndim()==2 && codes.shape(1)==24 &&
         codes.shape(0)>0 && codes.shape(0)<=20000000 && queries.ndim()==2 && queries.shape(1)==24 &&
-        (method=="hnsw" || method=="ivfpq") && anchors>=1 && anchors<=7 &&
+        (method=="hnsw" || method=="binary-hnsw" || method=="ivfpq" || method=="opq" || method=="mih") && anchors>=1 && anchors<=64 &&
         codes.shape(0)%anchors==0 && limit>=1 && limit<=codes.shape(0)/anchors);
-    View ix{words.data(),int(words.size()),codes.data(),int(codes.shape(0))};
+    View ix{words.data(),int(words.size()),codes.data(),int(codes.shape(0)),method=="binary-hnsw" || method=="mih"};
+    Rotation rotation{};
+    if (method=="opq") {
+        require(ix.length>=576);
+        for (auto& row:rotation) for (auto& value:row) {
+            value=*ix.w++;
+            require(value>=-32780 && value<=32780);
+        }
+        ix.length-=576;
+    }
     const auto* query=queries.data();
     vector<vector<int>> rows(queries.shape(0));
     Workers pool(threads);
@@ -198,7 +268,9 @@ inline vector<vector<int>> select(Array<int32_t> words, Array<uint8_t> codes,
             std::memcpy(q.data(),query+i*24,24);
             int ef=std::max(96,2*limit);
             for (;;) {
-                auto scores=method=="hnsw" ? ix.graph(q,ef) : ix.pq(q,limit*anchors);
+                bool graph=method=="hnsw" || method=="binary-hnsw";
+                auto scores=graph ? ix.graph(q,ef) : method=="mih" ? ix.mih(q,limit,anchors)
+                    : ix.pq(q,limit*anchors,method=="opq" ? &rotation : nullptr);
                 std::unordered_set<int> seen;
                 rows[i].clear();
                 for (auto [d,id] : scores) {
@@ -206,7 +278,7 @@ inline vector<vector<int>> select(Array<int32_t> words, Array<uint8_t> codes,
                     if (int(rows[i].size())==limit) break;
                 }
                 if (int(rows[i].size())==limit) break;
-                require(method=="hnsw" && ef<ix.n);
+                require(graph && ef<ix.n);
                 ef*=2;
             }
         }
@@ -222,9 +294,48 @@ inline void offer(Hits& hits, Match hit, size_t k) {
     if (hits.size()>k) hits.pop_back();
 }
 
+// Each fragment votes for offsets whose local error is close to its minimum.
+// Ties prefer smaller total local error, then the earlier offset.
+template<class T>
+vector<int> offsets(const T* track, const T* q, int windows) {
+    constexpr bool binary=std::is_same_v<T,uint8_t>;
+    constexpr int step=binary ? 3 : 24;
+    vector<int> errors(windows);
+    vector<std::tuple<int,int,int>> ranks(windows);
+    for (int i=0;i<windows;++i) std::get<2>(ranks[i])=i;
+    for (int j=0;j<(binary ? 6 : 5);++j) {
+        int pos=binary ? 12*j : (5*j+2)*24;
+        int low=INT_MAX;
+        int64_t sum=0;
+        for (int i=0;i<windows;++i) {
+            const auto* row=track+size_t(i)*step+pos;
+            int e=0;
+            if constexpr (binary) {
+                for (int d=0;d<12;++d) e+=__builtin_popcount(row[d]^q[pos+d]);
+            } else {
+                double d=kernels::l2(row,q+pos,24,kernels::available);
+                e=int(std::min(1000000.,std::round(d*4096)));
+            }
+            errors[i]=e;
+            sum+=e;
+            low=std::min(low,e);
+            std::get<1>(ranks[i])+=e;
+        }
+        for (int i=0;i<windows;++i)
+            if (int64_t(errors[i]-low)*5*windows<=2*(sum-int64_t(low)*windows))
+                --std::get<0>(ranks[i]);
+    }
+    int keep=std::min(windows,8);
+    std::partial_sort(ranks.begin(),ranks.begin()+keep,ranks.end());
+    vector<int> chosen;
+    for (int i=0;i<keep;++i) chosen.push_back(std::get<2>(ranks[i]));
+    std::sort(chosen.begin(),chosen.end());
+    return chosen;
+}
+
 // Read each track once for the entire exhaustive batch. A sparse shortlist
 // instead distributes queries and visits candidate IDs in physical order.
-template<class T>
+template<class T,bool Temporal=false>
 vector<Hits> scan(Array<T> data, Array<T> queries, Array<int32_t> ids, int k, int threads) {
     constexpr bool binary=std::is_same_v<T,uint8_t>;
     constexpr int width=binary ? 72 : 600, step=binary ? 3 : 24;
@@ -236,13 +347,14 @@ vector<Hits> scan(Array<T> data, Array<T> queries, Array<int32_t> ids, int k, in
     size_t count=queries.shape(0), stride=data.shape(1), tracks=data.shape(0), m=ids.shape(1);
     auto db=data.data(), qs=queries.data();
     auto selected=ids.data();
-    auto evaluate=[&](size_t i,int t) {
+    require(!Temporal || m>0);
+    auto evaluate=[&](size_t i,int t,bool vote=false) {
         require(t>=0 && size_t(t)<tracks);
         double best=std::numeric_limits<double>::infinity();
         int start=0;
         uint64_t query[9];
         if constexpr (binary) std::memcpy(query,qs+i*width,width);
-        for (size_t a=0;a<=stride-width;a+=step) {
+        auto check=[&](size_t a) {
             auto row=db+t*stride+a;
             double d;
             if constexpr (binary) {
@@ -251,6 +363,12 @@ vector<Hits> scan(Array<T> data, Array<T> queries, Array<int32_t> ids, int k, in
                 d=kernels::bits(bits,query,9,kernels::available);
             } else d=kernels::l2(row,qs+i*width,width,kernels::available);
             if (d<best) { best=d; start=int(a/step); }
+        };
+        if (vote) {
+            auto selected=offsets(db+t*stride,qs+i*width,int((stride-width)/step)+1);
+            for (int start:selected) check(size_t(start)*step);
+        } else {
+            for (size_t a=0;a<=stride-width;a+=step) check(a);
         }
         return Match{binary ? best/576 : best,t,start};
     };
@@ -258,8 +376,15 @@ vector<Hits> scan(Array<T> data, Array<T> queries, Array<int32_t> ids, int k, in
     vector<Hits> out(count);
     if (m) {
         pool.ranges(count,[&](size_t a,size_t b) {
-            for (size_t i=a;i<b;++i)
-                for (size_t j=0;j<m;++j) offer(out[i],evaluate(i,selected[i*m+j]),k);
+            for (size_t i=a;i<b;++i) {
+                for (size_t j=0;j<m;++j) offer(out[i],evaluate(i,selected[i*m+j],Temporal),k);
+                if constexpr (Temporal) {
+                    // Re-establish the true best start on the surviving tracks.
+                    Hits finalists=std::move(out[i]);
+                    out[i].clear();
+                    for (auto hit:finalists) offer(out[i],evaluate(i,std::get<1>(hit)),k);
+                }
+            }
         });
     } else {
         vector<vector<Hits>> parts(threads,vector<Hits>(count));
